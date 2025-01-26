@@ -23,9 +23,9 @@ using namespace std;
 
 enum class Reg3 { KACK = 1, KTEST = 2, KSTROBE = 4, INIT = 8, BUSY = 16, PSEL = 32, KEYSOUND = 64, KSTAT = 128 };
 enum class Reg9 { KON = 16, SYSINT = 32, USERINT = 64 };
-enum class Reg0e { COUNT = 1, PRESCALE = 24, BORROW = 32, IRQ = 64 };
-enum class RegSound8 { DATA = 7, PRESCALE = 24, BORROW = 32, IRQ = 64 };
-enum class RegSound16 { DATA = 7, PRESCALE = 8, PULSE = 16, BORROW = 32, IRQ = 64 };
+enum class IntenalTimer { COUNT = 1, PRESCALE = 24, BORROW = 32, IRQ = 64 };
+enum class TimerCounter8 { DATA = 7, PRESCALE = 24, BORROW = 32, IRQ = 64 };
+enum class TimerCounter16 { DATA = 7, PRESCALE = 8, PULSE = 16, BORROW = 32, IRQ = 64 };
 enum class Reg1c { PI0_STAT = 1, PI1_STAT = 2, PI2_STAT = 4, SERIAL_STAT = 64 };
 enum class Reg1d { TCA_STAT = 1, TCB_STAT = 2, TCC_STAT = 4, TCD_STAT = 8, TCE_STAT = 16, TCF_STAT = 32 };
 enum class Reg1e { PI0_MASK = 1, PI1_MASK = 2, PI2_MASK = 4, SERIAL_MASK = 64 };

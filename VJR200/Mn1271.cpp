@@ -223,7 +223,7 @@ void Mn1271::TickTimerCounter(int cycles)
 	}
 
 	// TCA　シリアル
-	ps = reg[0xe] & (uint8_t)(Reg0e::PRESCALE);
+	ps = reg[0xe] & (uint8_t)(IntenalTimer::PRESCALE);
 	ps = GetPrescale(ps >> 3);
 	int tcaCycle = tcaSetVal * ps;
 
@@ -238,7 +238,7 @@ void Mn1271::TickTimerCounter(int cycles)
 	}
 
 	// TCB　テンポ
-	ps = reg[0x10] & (uint8_t)(Reg0e::PRESCALE);
+	ps = reg[0x10] & (uint8_t)(IntenalTimer::PRESCALE);
 	ps = GetPrescale(ps >> 3);
 	int tcbCycle = tcbSetVal * ps;
 
@@ -253,7 +253,7 @@ void Mn1271::TickTimerCounter(int cycles)
 	}
 
 	// TCC　サウンド
-	ps = reg[0x12] & (uint8_t)(RegSound8::PRESCALE);
+	ps = reg[0x12] & (uint8_t)(TimerCounter8::PRESCALE);
 	ps = GetPrescale(ps >> 3);
 	int tccCycle = tccSetVal * ps;
 
@@ -268,7 +268,7 @@ void Mn1271::TickTimerCounter(int cycles)
 	}
 
 	// TCD　サウンド
-	ps = reg[0x14] & (uint8_t)(RegSound8::PRESCALE);
+	ps = reg[0x14] & (uint8_t)(TimerCounter8::PRESCALE);
 	ps = GetPrescale(ps >> 3);
 	int tcdCycle = tcdSetVal * ps;
 
@@ -283,7 +283,7 @@ void Mn1271::TickTimerCounter(int cycles)
 	}
 
 	// TCE　リアルタイム
-	ps = reg[0x16] & (uint8_t)(RegSound16::PRESCALE);
+	ps = reg[0x16] & (uint8_t)(TimerCounter16::PRESCALE);
 	ps = GetPrescale(ps >> 3);
 	int tceCycle = ((tceHSetVal << 8) + tceLSetVal) * ps;
 
@@ -300,7 +300,7 @@ void Mn1271::TickTimerCounter(int cycles)
 	}
 
 	// TCF　サウンド
-	ps = reg[0x19] & (uint8_t)(RegSound16::PRESCALE);
+	ps = reg[0x19] & (uint8_t)(TimerCounter16::PRESCALE);
 	ps = GetPrescale(ps >> 3);
 	int tcfCycle = ((tcfHSetVal << 8) + tcfLSetVal) * ps;
 
@@ -487,7 +487,7 @@ uint8_t Mn1271::Read(uint8_t r)
 		break;
 	case 0x0e:
 		b = reg[r];
-		reg[r] &= ~(uint8_t)(Reg0e::BORROW);
+		reg[r] &= ~(uint8_t)(IntenalTimer::BORROW);
 		reg[0x1d] &= 0xfe;
 		SetIrqFlag();
 		break;
@@ -496,7 +496,7 @@ uint8_t Mn1271::Read(uint8_t r)
 		break;
 	case 0x10:
 		b = reg[r];
-		reg[r] &= ~(uint8_t)(Reg0e::BORROW);
+		reg[r] &= ~(uint8_t)(IntenalTimer::BORROW);
 		reg[0x1d] &= 0xfd;
 		SetIrqFlag();
 		break;
@@ -505,7 +505,7 @@ uint8_t Mn1271::Read(uint8_t r)
 		break;
 	case 0x12:
 		b = reg[r];
-		reg[r] &= ~(uint8_t)(RegSound8::BORROW);
+		reg[r] &= ~(uint8_t)(TimerCounter8::BORROW);
 		reg[0x1d] &= 0xfb;
 		SetIrqFlag();
 		break;
@@ -514,7 +514,7 @@ uint8_t Mn1271::Read(uint8_t r)
 		break;
 	case 0x14:
 		b = reg[r];
-		reg[r] &= ~(uint8_t)(RegSound8::BORROW);
+		reg[r] &= ~(uint8_t)(TimerCounter8::BORROW);
 		reg[0x1d] &= 0xf7;
 		SetIrqFlag();
 		break;
@@ -523,7 +523,7 @@ uint8_t Mn1271::Read(uint8_t r)
 		break;
 	case 0x16:
 		b = reg[r];
-		reg[r] &= ~(uint8_t)(RegSound16::BORROW);
+		reg[r] &= ~(uint8_t)(TimerCounter16::BORROW);
 		reg[0x1d] &= 0xef;
 		SetIrqFlag();
 		break;
@@ -532,11 +532,11 @@ uint8_t Mn1271::Read(uint8_t r)
 		reg18ReadBuf = reg[0x18];
 		break;
 	case 0x18:
-		b = reg[r];
+		b = reg18ReadBuf;
 		break;
 	case 0x19:
 		b = reg[r];
-		reg[r] &= ~(uint8_t)(RegSound16::BORROW);
+		reg[r] &= ~(uint8_t)(TimerCounter16::BORROW);
 		reg[0x1d] &= 0xdf;
 		SetIrqFlag();
 		break;
@@ -545,7 +545,7 @@ uint8_t Mn1271::Read(uint8_t r)
 		reg1bReadBuf = reg[0x1b];
 		break;
 	case 0x1b:
-		b = reg[r];
+		b = reg1bReadBuf;
 		break;
 	case 0x1c:
 		b = reg[r];
@@ -800,6 +800,7 @@ void Mn1271::Write(uint8_t r, uint8_t val)
 		if (val == 0)
 			tcaSetVal = 0x100;
 		tcaCycleCount = 0;
+		reg[0xe] &= 0x59;
 		break;
 	case 0x10:
 		reg[r] = val & 0x59;
@@ -816,6 +817,7 @@ void Mn1271::Write(uint8_t r, uint8_t val)
 		if (val == 0)
 			tcbSetVal = 0x100;
 		tcbCycleCount = 0;
+		reg[0x10] &= 0x59;
 		break;
 	case 0x12:
 		reg[r] = val & 0x5f;
@@ -833,6 +835,7 @@ void Mn1271::Write(uint8_t r, uint8_t val)
 			tccSetVal = 0x100;
 		tccCycleCount = 0;
 		SetSoundData(0);
+		reg[0x12] &= 0x5f;
 		break;
 	case 0x14:
 		reg[r] = val & 0x5f;
@@ -850,6 +853,7 @@ void Mn1271::Write(uint8_t r, uint8_t val)
 			tcdSetVal = 0x100;
 		tcdCycleCount = 0;
 		SetSoundData(1);
+		reg[0x14] &= 0x5f;
 		break;
 	case 0x16:
 		reg[r] = val & 0x5f;
@@ -873,6 +877,7 @@ void Mn1271::Write(uint8_t r, uint8_t val)
 		if (tceHSetVal == 0 && tceLSetVal == 0)
 			tceHSetVal = 0x100;
 		tceCycleCount = 0;
+		reg[0x16] &= 0x5f;
 		break;
 	case 0x19:
 		reg[r] = val & 0x5f;
@@ -897,6 +902,7 @@ void Mn1271::Write(uint8_t r, uint8_t val)
 			tcfHSetVal = 0x100;
 		tcfCycleCount = 0;
 		SetSoundData(2);
+		reg[0x19] &= 0x5f;
 		break;
 	case 0x1c:
 		break;
@@ -1136,7 +1142,7 @@ int Mn1271::GetPrescale(int i)
 void Mn1271::Reg0e_write(uint8_t val)
 {
 	if (val == 0x01) reg[0x0c] |= 0x20; // SAVE用
-	tcaCountEnable = val & (uint8_t)(Reg0e::COUNT);
+	tcaCountEnable = val & (uint8_t)(IntenalTimer::COUNT);
 }
 
 
@@ -1147,7 +1153,7 @@ void Mn1271::Reg0e_write(uint8_t val)
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Mn1271::Reg10_write(uint8_t val)
 {
-	tcbCountEnable = val & (uint8_t)(Reg0e::COUNT);
+	tcbCountEnable = val & (uint8_t)(IntenalTimer::COUNT);
 }
 
 
@@ -1164,8 +1170,8 @@ void Mn1271::SetSoundData(int ch)
 	switch (ch) {
 	case 0:
 		val = reg[0x12];
-		data = val & (uint8_t)(RegSound8::DATA);
-		ps = val & (uint8_t)(RegSound8::PRESCALE);
+		data = val & (uint8_t)(TimerCounter8::DATA);
+		ps = val & (uint8_t)(TimerCounter8::PRESCALE);
 		ps = GetPrescale(ps >> 3);
 		ps *= 2; // サウンド機能のみ1/2の周波数
 
@@ -1175,8 +1181,8 @@ void Mn1271::SetSoundData(int ch)
 		break;
 	case 1:
 		val = reg[0x14];
-		data = val & (uint8_t)(RegSound8::DATA);
-		ps = val & (uint8_t)(RegSound8::PRESCALE);
+		data = val & (uint8_t)(TimerCounter8::DATA);
+		ps = val & (uint8_t)(TimerCounter8::PRESCALE);
 		ps = GetPrescale(ps >> 3);
 		ps *= 2; // サウンド機能のみ1/2の周波数
 
@@ -1186,8 +1192,8 @@ void Mn1271::SetSoundData(int ch)
 		break;
 	case 2:
 		val = reg[0x19];
-		data = val & (uint8_t)(RegSound16::DATA);
-		ps = val & (uint8_t)(RegSound16::PRESCALE);
+		data = val & (uint8_t)(TimerCounter16::DATA);
+		ps = val & (uint8_t)(TimerCounter16::PRESCALE);
 		ps = GetPrescale(ps >> 3);
 		ps *= 2; // サウンド機能のみ1/2の周波数
 
@@ -1207,9 +1213,9 @@ void Mn1271::SetSoundData(int ch)
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Mn1271::Reg12_write(uint8_t val)
 {
-	int data = val & (uint8_t)(RegSound8::DATA);
+	int data = val & (uint8_t)(TimerCounter8::DATA);
 	tccCountEnable = data ? 1 : 0;
-	int ps = val & (uint8_t)(RegSound8::PRESCALE);
+	int ps = val & (uint8_t)(TimerCounter8::PRESCALE);
 	ps = GetPrescale(ps >> 3);
 	ps *= 2; // サウンド機能のみ1/2の周波数
 
@@ -1240,9 +1246,9 @@ void Mn1271::Reg12_write(uint8_t val)
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Mn1271::Reg14_write(uint8_t val)
 {
-	int data = val & (uint8_t)(RegSound8::DATA);
+	int data = val & (uint8_t)(TimerCounter8::DATA);
 	tcdCountEnable = data ? 1 : 0;
-	int ps = val & (uint8_t)(RegSound8::PRESCALE);
+	int ps = val & (uint8_t)(TimerCounter8::PRESCALE);
 	ps = GetPrescale(ps >> 3);
 	ps *= 2; // サウンド機能のみ1/2の周波数
 
@@ -1273,7 +1279,7 @@ void Mn1271::Reg14_write(uint8_t val)
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Mn1271::Reg16_write(uint8_t val)
 {
-	int data = val & (uint8_t)(RegSound16::DATA);
+	int data = val & (uint8_t)(TimerCounter16::DATA);
 	if (data == 0) {
 		tceCountEnable = 0;
 	}
@@ -1290,7 +1296,7 @@ void Mn1271::Reg16_write(uint8_t val)
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Mn1271::Reg19_write(uint8_t val)
 {
-	int data = val & (uint8_t)(RegSound16::DATA);
+	int data = val & (uint8_t)(TimerCounter16::DATA);
 	if (data == 0) {
 		tcfCountEnable = 0;
 	}
@@ -1298,7 +1304,7 @@ void Mn1271::Reg19_write(uint8_t val)
 		tcfCountEnable = 1;
 	}
 
-	int ps = val & (uint8_t)(RegSound16::PRESCALE);
+	int ps = val & (uint8_t)(TimerCounter16::PRESCALE);
 	ps = GetPrescale(ps >> 3);
 	ps *= 2; // サウンド機能のみ1/2の周波数
 
@@ -1329,9 +1335,9 @@ void Mn1271::Reg19_write(uint8_t val)
 void Mn1271::Reg1e_write(uint8_t val)
 {
 	if (val & 64)
-		reg[0xc] |= (uint8_t)Reg0e::IRQ;
+		reg[0xc] |= (uint8_t)IntenalTimer::IRQ;
 	else
-		reg[0xc] &= ~(uint8_t)Reg0e::IRQ;
+		reg[0xc] &= ~(uint8_t)IntenalTimer::IRQ;
 }
 
 
@@ -1343,34 +1349,34 @@ void Mn1271::Reg1e_write(uint8_t val)
 void Mn1271::Reg1f_write(uint8_t val)
 {
 	if (val & 1)
-		reg[0xe] |= (uint8_t)Reg0e::IRQ;
+		reg[0xe] |= (uint8_t)IntenalTimer::IRQ;
 	else
-		reg[0xe] &= ~(uint8_t)Reg0e::IRQ;
+		reg[0xe] &= ~(uint8_t)IntenalTimer::IRQ;
 
 	if (val & 2)
-		reg[0x10] |= (uint8_t)Reg0e::IRQ;
+		reg[0x10] |= (uint8_t)IntenalTimer::IRQ;
 	else
-		reg[0x10] &= ~(uint8_t)Reg0e::IRQ;
+		reg[0x10] &= ~(uint8_t)IntenalTimer::IRQ;
 
 	if (val & 4)
-		reg[0x12] |= (uint8_t)RegSound8::IRQ;
+		reg[0x12] |= (uint8_t)TimerCounter8::IRQ;
 	else
-		reg[0x12] &= ~(uint8_t)RegSound8::IRQ;
+		reg[0x12] &= ~(uint8_t)TimerCounter8::IRQ;
 
 	if (val & 8)
-		reg[0x14] |= (uint8_t)RegSound8::IRQ;
+		reg[0x14] |= (uint8_t)TimerCounter8::IRQ;
 	else
-		reg[0x14] &= ~(uint8_t)RegSound8::IRQ;
+		reg[0x14] &= ~(uint8_t)TimerCounter8::IRQ;
 
 	if (val & 16)
-		reg[0x16] |= (uint8_t)RegSound16::IRQ;
+		reg[0x16] |= (uint8_t)TimerCounter16::IRQ;
 	else
-		reg[0x16] &= ~(uint8_t)RegSound16::IRQ;
+		reg[0x16] &= ~(uint8_t)TimerCounter16::IRQ;
 
 	if (val & 32)
-		reg[0x19] |= (uint8_t)RegSound16::IRQ;
+		reg[0x19] |= (uint8_t)TimerCounter16::IRQ;
 	else
-		reg[0x19] &= ~(uint8_t)RegSound16::IRQ;
+		reg[0x19] &= ~(uint8_t)TimerCounter16::IRQ;
 
 }
 
