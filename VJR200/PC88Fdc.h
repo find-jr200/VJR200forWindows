@@ -1,4 +1,4 @@
-////////////////////////////////////////////////////////////
+Ôªø////////////////////////////////////////////////////////////
 // PC-8801 FDC Emulator
 //
 // Written by Manuke
@@ -15,6 +15,7 @@ class CPC88Fdc;
 // include
 #include <vector>
 #include <list>
+#include <stdexcept>
 #include "DiskImage.h"
 #include <cereal/cereal.hpp>
 
@@ -170,7 +171,8 @@ public:
 	// FDC information
 	enum {
 		DRIVE_MAX = 2,
-		INTERRUPT_DELAY = 50
+		INTERRUPT_DELAY = 50,
+		MAX_READ_DIAG_SIZE = 256 * 1024
 	};
 
 // class
@@ -403,15 +405,17 @@ public:
 	}
 	// set reult
 	static void SetResult(uint8_t btResult) {
-		m_abtResults[m_nResultCount++] = btResult;
+		if (m_nResultCount >= 0 && m_nResultCount < 7) {
+			m_abtResults[m_nResultCount++] = btResult;
+		}
 	}
 	// is drive equipped
 	static bool IsDriveEquip(int nDrive) {
-		return nDrive < m_nDriveCount;
+		return (nDrive >= 0) && (nDrive < m_nDriveCount) && (nDrive < DRIVE_MAX);
 	}
 	// is drive ready
 	static bool IsDriveReady(int nDrive) {
-		return (nDrive < m_nDriveCount) && (m_apDiskImage[nDrive] != NULL);
+		return IsDriveEquip(nDrive) && (m_apDiskImage[nDrive] != NULL);
 	}
 	// is FDC interrupt requested
 	static bool IsFdcInterruptRequest() {
@@ -634,12 +638,23 @@ public:
 	static void SetIntrCode();
 
 	template <class Archive>
-	void serialize(Archive & ar, std::uint32_t const version);
+	void save(Archive & ar, std::uint32_t const version) const;
+	template <class Archive>
+	void load(Archive & ar, std::uint32_t const version);
 
 protected:
+	static void ComputeDiskFingerprint(
+		int nDrive,
+		bool& bMounted,
+		uint32_t& dwDiskSize,
+		uint64_t& qwDiskSignature);
+	static void SyncAfterLoad(
+		const bool abSavedMounted[DRIVE_MAX],
+		const uint32_t adwSavedDiskSize[DRIVE_MAX],
+		const uint64_t aqwSavedDiskSig[DRIVE_MAX]);
 	// added by FIND
-	static const int SRT_UNIT_TIME = 8000; // 2ms     ÉXÉeÉbÉvÉåÅ[ÉgÉ^ÉCÉÄÇÃäÓñ{íPà 
-	static const int READ_WAIT = 195; // 195clock = 1ÉoÉCÉgì«Ç›èëÇ´48.8us
+	static const int SRT_UNIT_TIME = 8000; // 2ms     „Çπ„ÉÜ„ÉÉ„Éó„É¨„Éº„Éà„Çø„Ç§„É†„ÅÆÂü∫Êú¨Âçò‰Ωç
+	static const int READ_WAIT = 195; // 195clock = 1„Éê„Ç§„ÉàË™≠„ÅøÊõ∏„Åç48.8us
 	static const int RESET_WAIT = 5000; // 1.25ms
 
 	static bool bChangeStatus;
@@ -650,7 +665,7 @@ protected:
 
 
 template<class Archive>
-inline void CPC88Fdc::serialize(Archive & ar, std::uint32_t const version)
+inline void CPC88Fdc::save(Archive & ar, std::uint32_t const version) const
 {
 	ar(m_nDriveCount, m_btDataReg, m_btStatusReg);
 
@@ -688,7 +703,81 @@ inline void CPC88Fdc::serialize(Archive & ar, std::uint32_t const version)
 	ar(m_bExecCRCErrorData, m_bExecSectorFirst, m_bExecDataError, m_bExecMultiTrackMoved, m_bScanMatched);
 	ar(m_bFdcInterruptRequest, m_nInterruptDelay, m_nInterruptWait);
 	ar(bChangeStatus, bChangePolling, readWait);
-};
+
+	for (int i = 0; i < DRIVE_MAX; ++i) {
+		bool bMounted = false;
+		uint32_t dwDiskSize = 0;
+		uint64_t qwDiskSig = 0;
+		ComputeDiskFingerprint(i, bMounted, dwDiskSize, qwDiskSig);
+		ar(bMounted, dwDiskSize, qwDiskSig);
+	}
+
+	uint32_t diagSize = static_cast<uint32_t>(m_vectReadDiagInfo.size());
+	ar(diagSize);
+	if (diagSize > 0) {
+		ar(cereal::binary_data(m_vectReadDiagInfo.data(), sizeof(uint8_t) * diagSize));
+	}
+}
+
+template<class Archive>
+inline void CPC88Fdc::load(Archive & ar, std::uint32_t const version)
+{
+	ar(m_nDriveCount, m_btDataReg, m_btStatusReg);
+
+	for (int i = 0; i < 4; ++i) {
+		ar(m_abtST[i]);
+		ar(m_abtSTBackup[i]);
+	}
+
+	ar(m_nPhase);
+
+	for (int i = 0; i < 9; ++i) {
+		ar(m_abtCommands[i]);
+	}
+
+	ar(m_nCommandCount);
+
+	for (int i = 0; i < 7; ++i) {
+		ar(m_abtResults[i]);
+	}
+
+	ar(m_nResultCount, m_nResultPtr, m_nStepRateTime, m_nHeadLoadTime, m_nHeadUnloadTime, m_bNonDMAMode);
+
+	for (int i = 0; i < DRIVE_MAX; ++i) {
+		ar(m_anPresentCylinderNumber[i]);
+		ar(m_anPresentHeadAddress[i]);
+		ar(m_anPresentSectorNumber[i]);
+		ar(m_anSectorCount[i]);
+		ar(m_awPresentSectorOfs[i]);
+	}
+
+	ar(m_nExecDrive, m_nExecC, m_nExecH, m_nExecR, m_nExecN);
+	ar(m_nExecCBackup, m_nExecHBackup, m_nExecRBackup, m_nExecNBackup, m_nExecR2, m_nExecR2Backup);
+	ar(m_nExecEOT, m_nExecGPL, m_nExecDTL, m_bExecMFM, m_bExecMultiTrack, m_bExecDAM, m_bExecDDAM);
+	ar(m_bExecSkip, m_dwExecDataOfs, m_nExecDataSize, m_bExecFindDDAM, m_bExecEndOfCylinder, m_bExecCRCErrorID);
+	ar(m_bExecCRCErrorData, m_bExecSectorFirst, m_bExecDataError, m_bExecMultiTrackMoved, m_bScanMatched);
+	ar(m_bFdcInterruptRequest, m_nInterruptDelay, m_nInterruptWait);
+	ar(bChangeStatus, bChangePolling, readWait);
+
+	bool abSavedMounted[DRIVE_MAX] = {};
+	uint32_t adwSavedDiskSize[DRIVE_MAX] = {};
+	uint64_t aqwSavedDiskSig[DRIVE_MAX] = {};
+	for (int i = 0; i < DRIVE_MAX; ++i) {
+		ar(abSavedMounted[i], adwSavedDiskSize[i], aqwSavedDiskSig[i]);
+	}
+
+	uint32_t diagSize = 0;
+	ar(diagSize);
+	if (diagSize > MAX_READ_DIAG_SIZE) {
+		throw std::runtime_error("Invalid CPC88Fdc readDiagInfo size");
+	}
+	m_vectReadDiagInfo.resize(diagSize);
+	if (diagSize > 0) {
+		ar(cereal::binary_data(m_vectReadDiagInfo.data(), sizeof(uint8_t) * diagSize));
+	}
+
+	SyncAfterLoad(abSavedMounted, adwSavedDiskSize, aqwSavedDiskSig);
+}
 
 
 #endif // PC88Fdc_DEFINED

@@ -79,7 +79,7 @@ HRESULT MemWindow::Init()
 			0,
 			500,
 			rect.bottom,
-			g_hMainWnd,
+			NULL,
 			NULL,
 			g_hInst,
 			nullptr
@@ -424,8 +424,11 @@ LRESULT CALLBACK WndProcMemWindow(HWND hWnd, UINT message, WPARAM wParam, LPARAM
 	}
 	case WM_DESTROY:
 		g_bMemWindow = false;
-		CheckMenuItem(GetMenu(g_hMainWnd), IDM_TOOL_MEMORYWINDOW, MF_UNCHECKED);
+		if (HMENU hMenu = GetMenu(g_hMainWnd)) {
+			CheckMenuItem(hMenu, IDM_TOOL_MEMORYWINDOW, MF_UNCHECKED);
+		}
 		delete g_pMemWindow;
+		g_pMemWindow = nullptr;
 		break;
 
 	default:

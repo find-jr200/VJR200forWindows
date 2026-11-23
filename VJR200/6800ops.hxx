@@ -85,8 +85,7 @@ OP_HANDLER( asld )
 OP_HANDLER( tap )
 {
 	CC=A;
-	ONE_MORE_INSN();
-	CHECK_IRQ_LINES(); /* HJB 990417 */
+	m_irq_inhibit = true;
 }
 
 /* $07 TPA inherent ----- */
@@ -137,32 +136,14 @@ OP_HANDLER( sec )
 OP_HANDLER( cli )
 {
 	CLI;
-	// ONE_MORE_INSN();
-	pPPC = pPC;
-	uint8_t ireg;
-	ireg = M_RDOP(PCD);
-	PC++;
-	(this->*m_insn[ireg])();
-	increment_counter(m_cycles[ireg]);
-	g_dramWait += m_cycles[ireg];
-
-	CHECK_IRQ_LINES(); /* HJB 990417 */
+	m_irq_inhibit = true;
 }
 
 /* $0f SEI */
 OP_HANDLER( sei )
 {
 	SEI;
-	// ONE_MORE_INSN();
-	pPPC = pPC;
-	uint8_t ireg;
-	ireg = M_RDOP(PCD);
-	PC++;
-	(this->*m_insn[ireg])();
-	increment_counter(m_cycles[ireg]);
-	g_dramWait += m_cycles[ireg];
-
-	CHECK_IRQ_LINES(); /* HJB 990417 */
+	m_irq_inhibit = true;
 }
 
 /* $10 SBA inherent -**** */
@@ -459,7 +440,6 @@ OP_HANDLER( rti )
 	PULLWORD(pX);
 	PULLWORD(pPC);
 
-	CHECK_IRQ_LINES(); /* HJB 990417 */ 
 	AddJumpList(PC);
 
 }
@@ -493,8 +473,6 @@ OP_HANDLER( wai )
 	PUSHBYTE(A);
 	PUSHBYTE(B);
 	PUSHBYTE(CC);
-	CHECK_IRQ_LINES();
-	if (m_wai_state & M6800_WAI) EAT_CYCLES;
 }
 
 /* $3f SWI absolute indirect ----- */

@@ -1,4 +1,4 @@
-// license:BSD-3-Clause
+﻿// license:BSD-3-Clause
 // copyright-holders:FIND
 #ifndef __FDDSYSTEM_H__
 #define __FDDSYSTEM_H__
@@ -16,7 +16,7 @@ public:
 	FddSystem();
 	virtual ~FddSystem();
 
-	void TickCounter(int cycles);
+	void TickCounter();
 	uint8_t Read(int r);
 	uint8_t ReadForDebug(int r);
 	void Write(int r, uint8_t b);

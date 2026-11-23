@@ -1,4 +1,4 @@
-////////////////////////////////////////////////////////////
+﻿////////////////////////////////////////////////////////////
 // PC-8801 FDC Emulator
 //
 // Written by Manuke
@@ -14,6 +14,8 @@
 
 
 extern JRSystem sys;
+
+CEREAL_CLASS_VERSION(CPC88Fdc, CEREAL_VER);
 
 ////////////////////////////////////////////////////////////
 // implementation of CPC88Fdc
@@ -421,7 +423,26 @@ bool CPC88Fdc::FindSector() {
 		UGptr gptr;
 		int nTrack = m_anPresentCylinderNumber[m_nExecDrive]*2+
 			m_anPresentHeadAddress[m_nExecDrive];
+		if ((nTrack < 0) || (nTrack >= CDiskImage::TRACK_MAX)) {
+			BuildST0(m_nExecDrive, false, ST0_INT_CODE_AT);
+			BuildST1(true, false, true, false, false);
+			BuildST2(true, false, false, false, false, false, false);
+			return false;
+		}
+		uint32_t dwTrackSize = m_apDiskImage[m_nExecDrive]->GetTrackSize(nTrack);
 		uint8_t* pbtTrack = m_apDiskImage[m_nExecDrive]->GetTrackImagePtr(nTrack);
+		if ((pbtTrack == NULL) || (dwTrackSize < 16)) {
+			BuildST0(m_nExecDrive, false, ST0_INT_CODE_AT);
+			BuildST1(true, false, true, false, false);
+			BuildST2(true, false, false, false, false, false, false);
+			return false;
+		}
+		if ((m_awPresentSectorOfs[m_nExecDrive] > dwTrackSize) ||
+			(dwTrackSize - m_awPresentSectorOfs[m_nExecDrive] < 16))
+		{
+			m_awPresentSectorOfs[m_nExecDrive] = 0;
+			m_anPresentSectorNumber[m_nExecDrive] = 0;
+		}
 		uint16_t wSectorCount, wSectorSize = 0;
 		uint32_t dwDataOfs = 0;
 		uint8_t* pbtSector = pbtTrack+m_awPresentSectorOfs[m_nExecDrive];
@@ -434,6 +455,13 @@ bool CPC88Fdc::FindSector() {
 			nSector < m_anSectorCount[m_nExecDrive];
 			nSector++)
 		{
+			uint32_t curOfs = static_cast<uint32_t>(pbtSector - pbtTrack);
+			if ((curOfs > dwTrackSize) || (dwTrackSize - curOfs < 16)) {
+				m_anPresentSectorNumber[m_nExecDrive] = 0;
+				m_awPresentSectorOfs[m_nExecDrive] = 0;
+				nSector = m_anSectorCount[m_nExecDrive];
+				break;
+			}
 			bool bBreak = false;
 			gptr = pbtSector;
 			uint8_t btMFM, btDAM, btStatus;
@@ -473,6 +501,12 @@ bool CPC88Fdc::FindSector() {
 				}
 			}
 			dwDataOfs = gptr.GetDiff(pbtTrack);
+			if (static_cast<uint32_t>(wSectorSize) > dwTrackSize - (curOfs + 16)) {
+				m_anPresentSectorNumber[m_nExecDrive] = 0;
+				m_awPresentSectorOfs[m_nExecDrive] = 0;
+				nSector = m_anSectorCount[m_nExecDrive];
+				break;
+			}
 			gptr.m_pByte += wSectorSize;
 			if (++m_anPresentSectorNumber[m_nExecDrive] >=
 					m_anSectorCount[m_nExecDrive])
@@ -862,25 +896,41 @@ uint8_t CPC88Fdc::ReadDataReg() {
 			} else {
 				int nTrack = m_anPresentCylinderNumber[m_nExecDrive]*2+
 					m_anPresentHeadAddress[m_nExecDrive];
+				uint32_t dwTrackSize =
+					((nTrack >= 0) && (nTrack < CDiskImage::TRACK_MAX)) ?
+						m_apDiskImage[m_nExecDrive]->GetTrackSize(nTrack) : 0;
 				const uint8_t* pbtTrack =
-					m_apDiskImage[m_nExecDrive]->GetTrackImagePtr(nTrack);
-				m_btDataReg = *(pbtTrack+m_dwExecDataOfs);
-				m_dwExecDataOfs++;
-				if (--m_nExecDataSize <= 0) {
-					m_bExecSectorFirst = true;
-					BackupStatus();
-					if (!m_bExecCRCErrorData && !m_bExecEndOfCylinder) {
-						FindSector();
-					} else {
-						BuildST0(
-							m_nExecDrive, false,
-							ST0_INT_CODE_AT);
-						BuildST1(
-							false, false, false,
-							m_bExecCRCErrorData, m_bExecCRCErrorData);
-						BuildST2(
-							false, false, false, false,
-							false, m_bExecCRCErrorData, m_bExecFindDDAM);
+					((nTrack >= 0) && (nTrack < CDiskImage::TRACK_MAX)) ?
+						m_apDiskImage[m_nExecDrive]->GetTrackImagePtr(nTrack) : NULL;
+				if ((pbtTrack == NULL) || (m_dwExecDataOfs >= dwTrackSize)) {
+					m_bExecDataError = true;
+					m_btDataReg = 0;
+					m_nExecDataSize = 0;
+					m_bExecEndOfCylinder = false;
+					BuildST0(m_nExecDrive, false, ST0_INT_CODE_AT);
+					BuildST1(false, false, false, true, false);
+					BuildST2(
+						true, false, false, false,
+						false, true, m_bExecFindDDAM);
+				} else {
+					m_btDataReg = *(pbtTrack+m_dwExecDataOfs);
+					m_dwExecDataOfs++;
+					if (--m_nExecDataSize <= 0) {
+						m_bExecSectorFirst = true;
+						BackupStatus();
+						if (!m_bExecCRCErrorData && !m_bExecEndOfCylinder) {
+							FindSector();
+						} else {
+							BuildST0(
+								m_nExecDrive, false,
+								ST0_INT_CODE_AT);
+							BuildST1(
+								false, false, false,
+								m_bExecCRCErrorData, m_bExecCRCErrorData);
+							BuildST2(
+								false, false, false, false,
+								false, m_bExecCRCErrorData, m_bExecFindDDAM);
+						}
 					}
 				}
 			}
@@ -902,7 +952,8 @@ uint8_t CPC88Fdc::ReadDataReg() {
 			break;
 		case COMMAND_READ_DIAGNOSTIC:
 			if (!IsDriveReady(m_nExecDrive) ||
-				(m_anSectorCount[m_nExecDrive] <= 0))
+				(m_anSectorCount[m_nExecDrive] <= 0) ||
+				m_vectReadDiagInfo.empty())
 			{
 				m_btDataReg = 0x00;
 				BuildST0(m_nExecDrive, false, ST0_INT_CODE_AT);
@@ -911,6 +962,9 @@ uint8_t CPC88Fdc::ReadDataReg() {
 					true, false, false, false,
 					false, true, false);
 			} else {
+				if (m_dwExecDataOfs >= m_vectReadDiagInfo.size()) {
+					m_dwExecDataOfs = 0;
+				}
 				m_btDataReg = m_vectReadDiagInfo[m_dwExecDataOfs++];
 				if (m_dwExecDataOfs >= m_vectReadDiagInfo.size()) {
 					m_dwExecDataOfs = 0;
@@ -920,7 +974,12 @@ uint8_t CPC88Fdc::ReadDataReg() {
 			break;
 		}
 	} else if (m_nPhase == PHASE_RESULT) {
-		m_btDataReg = m_abtResults[m_nResultPtr++];
+		if ((m_nResultPtr >= 0) && (m_nResultPtr < 7)) {
+			m_btDataReg = m_abtResults[m_nResultPtr++];
+		} else {
+			m_btDataReg = 0x00;
+			m_nResultPtr = m_nResultCount;
+		}
 		if (m_nResultPtr >= m_nResultCount) {
 			SetPhase(PHASE_COMMAND);
 		}
@@ -938,6 +997,9 @@ void CPC88Fdc::WriteDataReg(uint8_t btDataReg) {
 	}
 	if (m_nPhase == PHASE_COMMAND) { // *********************************** PHASE_COMMAND ***********************************
 		m_btStatusReg |= STATUS_FDC_BUSY;
+		if ((m_nCommandCount < 0) || (m_nCommandCount >= 9)) {
+			m_nCommandCount = 0;
+		}
 		m_abtCommands[m_nCommandCount++] = btDataReg;
 		switch (GetCommand()) {
 		case COMMAND_READ_DATA:
@@ -1276,16 +1338,31 @@ void CPC88Fdc::WriteDataReg(uint8_t btDataReg) {
 			} else {
 				int nTrack = m_anPresentCylinderNumber[m_nExecDrive]*2+
 					m_anPresentHeadAddress[m_nExecDrive];
+				uint32_t dwTrackSize =
+					((nTrack >= 0) && (nTrack < CDiskImage::TRACK_MAX)) ?
+						m_apDiskImage[m_nExecDrive]->GetTrackSize(nTrack) : 0;
 				uint8_t* pbtTrack =
-					m_apDiskImage[m_nExecDrive]->GetTrackImagePtr(nTrack);
-				*(pbtTrack+m_dwExecDataOfs) = m_btDataReg;
-				m_dwExecDataOfs++;
-				if ((--m_nExecDataSize <= 0) &&
-					!m_bExecCRCErrorData && !m_bExecEndOfCylinder)
-				{
-					m_bExecSectorFirst = true;
-					BackupStatus();
-					FindSector();
+					((nTrack >= 0) && (nTrack < CDiskImage::TRACK_MAX)) ?
+						m_apDiskImage[m_nExecDrive]->GetTrackImagePtr(nTrack) : NULL;
+				if ((pbtTrack == NULL) || (m_dwExecDataOfs >= dwTrackSize)) {
+					m_bExecDataError = true;
+					m_nExecDataSize = 0;
+					m_bExecEndOfCylinder = false;
+					BuildST0(m_nExecDrive, false, ST0_INT_CODE_AT);
+					BuildST1(false, false, false, true, false);
+					BuildST2(
+						true, false, false, false,
+						false, true, m_bExecFindDDAM);
+				} else {
+					*(pbtTrack+m_dwExecDataOfs) = m_btDataReg;
+					m_dwExecDataOfs++;
+					if ((--m_nExecDataSize <= 0) &&
+						!m_bExecCRCErrorData && !m_bExecEndOfCylinder)
+					{
+						m_bExecSectorFirst = true;
+						BackupStatus();
+						FindSector();
+					}
 				}
 			}
 			if (m_nExecDataSize <= 0) {
@@ -1317,15 +1394,35 @@ void CPC88Fdc::WriteDataReg(uint8_t btDataReg) {
 			} else {
 				int nTrack = m_anPresentCylinderNumber[m_nExecDrive]*2+
 					m_anPresentHeadAddress[m_nExecDrive];
+				uint32_t dwTrackSize =
+					((nTrack >= 0) && (nTrack < CDiskImage::TRACK_MAX)) ?
+						m_apDiskImage[m_nExecDrive]->GetTrackSize(nTrack) : 0;
 				uint8_t* pbtTrack =
-					m_apDiskImage[m_nExecDrive]->GetTrackImagePtr(nTrack);
-				*(pbtTrack+m_dwExecDataOfs) = m_btDataReg;
-				m_dwExecDataOfs++;
-				m_nExecDataSize--;
-				if (m_nExecDataSize%4 == 0) {
-					m_dwExecDataOfs += 10;
-					m_dwExecDataOfs += *(uint16_t*)(pbtTrack+m_dwExecDataOfs);
-					m_dwExecDataOfs += 2;
+					((nTrack >= 0) && (nTrack < CDiskImage::TRACK_MAX)) ?
+						m_apDiskImage[m_nExecDrive]->GetTrackImagePtr(nTrack) : NULL;
+				if ((pbtTrack == NULL) || (m_dwExecDataOfs >= dwTrackSize)) {
+					m_bExecDataError = true;
+					m_nExecDataSize = 0;
+					BuildST0(m_nExecDrive, false, ST0_INT_CODE_AT);
+					BuildST1(false, true, false, false, false);
+					BuildST2(false, false, false, false, false, false, false);
+				} else {
+					*(pbtTrack+m_dwExecDataOfs) = m_btDataReg;
+					m_dwExecDataOfs++;
+					m_nExecDataSize--;
+					if (m_nExecDataSize%4 == 0) {
+						if ((m_dwExecDataOfs <= dwTrackSize) && (dwTrackSize - m_dwExecDataOfs >= 12)) {
+							m_dwExecDataOfs += 10;
+							m_dwExecDataOfs += *(uint16_t*)(pbtTrack+m_dwExecDataOfs);
+							m_dwExecDataOfs += 2;
+						} else {
+							m_bExecDataError = true;
+							m_nExecDataSize = 0;
+							BuildST0(m_nExecDrive, false, ST0_INT_CODE_AT);
+							BuildST1(false, true, false, false, false);
+							BuildST2(false, false, false, false, false, false, false);
+						}
+					}
 				}
 			}
 			if (m_nExecDataSize <= 0) {
@@ -1365,45 +1462,60 @@ void CPC88Fdc::WriteDataReg(uint8_t btDataReg) {
 			} else {
 				int nTrack = m_anPresentCylinderNumber[m_nExecDrive]*2+
 					m_anPresentHeadAddress[m_nExecDrive];
+				uint32_t dwTrackSize =
+					((nTrack >= 0) && (nTrack < CDiskImage::TRACK_MAX)) ?
+						m_apDiskImage[m_nExecDrive]->GetTrackSize(nTrack) : 0;
 				const uint8_t* pbtTrack =
-					m_apDiskImage[m_nExecDrive]->GetTrackImagePtr(nTrack);
-				uint8_t btDiskData = *(pbtTrack+m_dwExecDataOfs);
-				if (m_btDataReg != 0xFF) {
-					switch (GetCommand()) {
-					case COMMAND_SCAN_EQUAL:
-						if (btDiskData != m_btDataReg) {
-							m_bScanMatched = false;
+					((nTrack >= 0) && (nTrack < CDiskImage::TRACK_MAX)) ?
+						m_apDiskImage[m_nExecDrive]->GetTrackImagePtr(nTrack) : NULL;
+				if ((pbtTrack == NULL) || (m_dwExecDataOfs >= dwTrackSize)) {
+					m_bExecDataError = true;
+					m_nExecDataSize = 0;
+					m_bExecEndOfCylinder = false;
+					BuildST0(m_nExecDrive, false, ST0_INT_CODE_AT);
+					BuildST1(false, false, false, true, false);
+					BuildST2(
+						true, false, false, false,
+						false, true, m_bExecFindDDAM);
+				} else {
+					uint8_t btDiskData = *(pbtTrack+m_dwExecDataOfs);
+					if (m_btDataReg != 0xFF) {
+						switch (GetCommand()) {
+						case COMMAND_SCAN_EQUAL:
+							if (btDiskData != m_btDataReg) {
+								m_bScanMatched = false;
+							}
+							break;
+						case COMMAND_SCAN_LOW_OR_EQUAL:
+							if (btDiskData > m_btDataReg) {
+								m_bScanMatched = false;
+							}
+							break;
+						case COMMAND_SCAN_HIGH_OR_EQUAL:
+							if (btDiskData < m_btDataReg) {
+								m_bScanMatched = false;
+							}
+							break;
 						}
-						break;
-					case COMMAND_SCAN_LOW_OR_EQUAL:
-						if (btDiskData > m_btDataReg) {
-							m_bScanMatched = false;
-						}
-						break;
-					case COMMAND_SCAN_HIGH_OR_EQUAL:
-						if (btDiskData < m_btDataReg) {
-							m_bScanMatched = false;
-						}
-						break;
 					}
-				}
-				m_dwExecDataOfs++;
-				if (--m_nExecDataSize <= 0) {
-					if (m_bExecCRCErrorData) {
-						// nothing
-					} else if (m_bScanMatched || m_bExecEndOfCylinder) {
-						BuildST0(
-							m_nExecDrive, false, ST0_INT_CODE_NT);
-						BuildST1(
-							false, false, false, false, false);
-						BuildST2(
-							false, false,
-							!m_bScanMatched, m_bScanMatched,
-							false, false, false);
-					} else {
-						m_bExecSectorFirst = true;
-						BackupStatus();
-						FindSector();
+					m_dwExecDataOfs++;
+					if (--m_nExecDataSize <= 0) {
+						if (m_bExecCRCErrorData) {
+							// nothing
+						} else if (m_bScanMatched || m_bExecEndOfCylinder) {
+							BuildST0(
+								m_nExecDrive, false, ST0_INT_CODE_NT);
+							BuildST1(
+								false, false, false, false, false);
+							BuildST2(
+								false, false,
+								!m_bScanMatched, m_bScanMatched,
+								false, false, false);
+						} else {
+							m_bExecSectorFirst = true;
+							BackupStatus();
+							FindSector();
+						}
 					}
 				}
 			}
@@ -1542,5 +1654,205 @@ void CPC88Fdc::SetLed(bool b)
 	}
 	else if ((m_nExecDrive + 1) & 2) {
 		sys.pFddSystem->FDDActive(1);
+	}
+}
+
+void CPC88Fdc::ComputeDiskFingerprint(
+	int nDrive,
+	bool& bMounted,
+	uint32_t& dwDiskSize,
+	uint64_t& qwDiskSignature)
+{
+	if (nDrive < 0 || nDrive >= DRIVE_MAX || m_apDiskImage[nDrive] == NULL) {
+		bMounted = false;
+		dwDiskSize = 0;
+		qwDiskSignature = 0;
+		return;
+	}
+
+	CDiskImage* pImg = m_apDiskImage[nDrive];
+	bMounted = true;
+	dwDiskSize = pImg->GetDiskSize();
+
+	uint64_t h = 14695981039346656037ULL;
+	const uint64_t prime = 1099511628211ULL;
+	auto mixByte = [&](uint8_t byte) {
+		h ^= byte;
+		h *= prime;
+	};
+	auto mixUint32 = [&](uint32_t val) {
+		mixByte(static_cast<uint8_t>(val & 0xFF));
+		mixByte(static_cast<uint8_t>((val >> 8) & 0xFF));
+		mixByte(static_cast<uint8_t>((val >> 16) & 0xFF));
+		mixByte(static_cast<uint8_t>((val >> 24) & 0xFF));
+	};
+
+	mixUint32(static_cast<uint32_t>(pImg->GetDiskType()));
+	mixUint32(dwDiskSize);
+
+	std::wstring imgName = pImg->GetImageName();
+	for (size_t i = 0; i < imgName.size(); ++i) {
+		uint16_t ch = static_cast<uint16_t>(imgName[i]);
+		mixByte(static_cast<uint8_t>(ch & 0xFF));
+		mixByte(static_cast<uint8_t>((ch >> 8) & 0xFF));
+	}
+
+	for (int t = 0; t < CDiskImage::TRACK_MAX; ++t) {
+		mixUint32(pImg->GetTrackSize(t));
+	}
+
+	qwDiskSignature = h;
+}
+
+void CPC88Fdc::SyncAfterLoad(
+	const bool abSavedMounted[DRIVE_MAX],
+	const uint32_t adwSavedDiskSize[DRIVE_MAX],
+	const uint64_t aqwSavedDiskSig[DRIVE_MAX])
+{
+	m_listSectorInfo.clear();
+
+	if (m_nDriveCount < 0 || m_nDriveCount > DRIVE_MAX) {
+		m_nDriveCount = DRIVE_MAX;
+	}
+	if (m_nPhase != PHASE_COMMAND && m_nPhase != PHASE_EXECUTION && m_nPhase != PHASE_RESULT) {
+		m_nPhase = PHASE_COMMAND;
+	}
+	if (m_nCommandCount < 0 || m_nCommandCount >= 9) {
+		m_nCommandCount = 0;
+	}
+	if (m_nResultCount < 0 || m_nResultCount > 7) {
+		m_nResultCount = 0;
+	}
+	if (m_nResultPtr < 0 || m_nResultPtr > m_nResultCount) {
+		m_nResultPtr = m_nResultCount;
+	}
+	if (m_nExecDrive < 0 || m_nExecDrive >= DRIVE_MAX) {
+		m_nExecDrive = 0;
+	}
+	if (m_nInterruptDelay < 0) {
+		m_nInterruptDelay = INTERRUPT_DELAY;
+	}
+	if (m_nInterruptWait < 0) {
+		m_nInterruptWait = 0;
+	}
+	if (readWait < 0) {
+		readWait = 0;
+	}
+
+	bool abDriveReadyMatch[DRIVE_MAX] = {};
+	int nMaxCyl = CDiskImage::TRACK_MAX / 2 - 1;
+	for (int d = 0; d < DRIVE_MAX; ++d) {
+		if (m_anPresentCylinderNumber[d] < 0) {
+			m_anPresentCylinderNumber[d] = 0;
+		}
+		else if (m_anPresentCylinderNumber[d] > nMaxCyl) {
+			m_anPresentCylinderNumber[d] = nMaxCyl;
+		}
+		if (m_anPresentHeadAddress[d] < 0 || m_anPresentHeadAddress[d] > 1) {
+			m_anPresentHeadAddress[d] = 0;
+		}
+
+		bool bCurMounted = false;
+		uint32_t dwCurSize = 0;
+		uint64_t qwCurSig = 0;
+		ComputeDiskFingerprint(d, bCurMounted, dwCurSize, qwCurSig);
+
+		bool bDiskMatch = (bCurMounted == abSavedMounted[d]) &&
+			(!bCurMounted || (dwCurSize == adwSavedDiskSize[d] && qwCurSig == aqwSavedDiskSig[d]));
+		abDriveReadyMatch[d] = bCurMounted && bDiskMatch;
+
+		if (!abDriveReadyMatch[d]) {
+			m_anPresentSectorNumber[d] = 0;
+			m_anSectorCount[d] = -1;
+			m_awPresentSectorOfs[d] = 0;
+		}
+		else {
+			int nTrack = m_anPresentCylinderNumber[d] * 2 + m_anPresentHeadAddress[d];
+			uint32_t dwTrackSize = m_apDiskImage[d]->GetTrackSize(nTrack);
+			if (m_anSectorCount[d] < -1 ||
+				m_anSectorCount[d] > 32 ||
+				m_anPresentSectorNumber[d] < 0 ||
+				(m_anSectorCount[d] > 0 &&
+					(dwTrackSize < 16 ||
+					 m_awPresentSectorOfs[d] > dwTrackSize ||
+					 dwTrackSize - m_awPresentSectorOfs[d] < 16 ||
+					 m_anPresentSectorNumber[d] >= m_anSectorCount[d])))
+			{
+				m_anPresentSectorNumber[d] = 0;
+				m_anSectorCount[d] = -1;
+				m_awPresentSectorOfs[d] = 0;
+			}
+		}
+	}
+
+	if (m_nPhase != PHASE_EXECUTION || GetCommand() != COMMAND_READ_DIAGNOSTIC) {
+		m_vectReadDiagInfo.clear();
+	}
+
+	if (m_nPhase == PHASE_EXECUTION) {
+		int nCmd = GetCommand();
+		if (nCmd == COMMAND_READ_DIAGNOSTIC) {
+			if (!abDriveReadyMatch[m_nExecDrive] || !IsDriveReady(m_nExecDrive) || m_vectReadDiagInfo.empty()) {
+				m_vectReadDiagInfo.clear();
+				m_anPresentSectorNumber[m_nExecDrive] = 0;
+				m_anSectorCount[m_nExecDrive] = -1;
+				m_awPresentSectorOfs[m_nExecDrive] = 0;
+				m_dwExecDataOfs = 0;
+			}
+			else if (m_dwExecDataOfs >= m_vectReadDiagInfo.size()) {
+				m_dwExecDataOfs = 0;
+			}
+		}
+		else if (nCmd == COMMAND_READ_DATA ||
+			nCmd == COMMAND_READ_DELETED_DATA ||
+			nCmd == COMMAND_WRITE_DATA ||
+			nCmd == COMMAND_WRITE_DELETED_DATA ||
+			nCmd == COMMAND_WRITE_ID ||
+			nCmd == COMMAND_SCAN_EQUAL ||
+			nCmd == COMMAND_SCAN_LOW_OR_EQUAL ||
+			nCmd == COMMAND_SCAN_HIGH_OR_EQUAL)
+		{
+			if (m_nExecDataSize <= 0) {
+				SetPhase(PHASE_COMMAND);
+			}
+			else {
+				bool bValidExec = abDriveReadyMatch[m_nExecDrive] && IsDriveReady(m_nExecDrive);
+				bool bWriteCmd = (nCmd == COMMAND_WRITE_DATA ||
+					nCmd == COMMAND_WRITE_DELETED_DATA ||
+					nCmd == COMMAND_WRITE_ID);
+				if (bValidExec) {
+					int nTrack = m_anPresentCylinderNumber[m_nExecDrive] * 2 + m_anPresentHeadAddress[m_nExecDrive];
+					if (nTrack < 0 ||
+						nTrack >= CDiskImage::TRACK_MAX ||
+						m_apDiskImage[m_nExecDrive]->GetTrackImagePtr(nTrack) == NULL ||
+						m_dwExecDataOfs >= m_apDiskImage[m_nExecDrive]->GetTrackSize(nTrack))
+					{
+						bValidExec = false;
+					}
+					if (bWriteCmd && m_apDiskImage[m_nExecDrive]->IsWriteProtected()) {
+						bValidExec = false;
+					}
+					if (m_nExecDataSize > 65536) {
+						bValidExec = false;
+					}
+				}
+				if (!bValidExec) {
+					m_anPresentSectorNumber[m_nExecDrive] = 0;
+					m_anSectorCount[m_nExecDrive] = -1;
+					m_awPresentSectorOfs[m_nExecDrive] = 0;
+					m_bExecDataError = true;
+					m_bExecEndOfCylinder = false;
+					if (m_nExecDataSize > 65536) {
+						m_nExecDataSize = 1;
+					}
+					BuildST0(m_nExecDrive, false, ST0_INT_CODE_AT);
+					BuildST1(false, bWriteCmd, false, true, false);
+					BuildST2(true, false, false, false, false, true, m_bExecFindDDAM);
+				}
+			}
+		}
+		else {
+			SetPhase(PHASE_COMMAND);
+		}
 	}
 }

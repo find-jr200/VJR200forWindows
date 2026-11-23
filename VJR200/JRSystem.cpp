@@ -7,11 +7,7 @@
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 #include "stdafx.h"
-#ifdef _ANDROID
-#include <android/log.h>
-#else
 #include <Shlobj.h>
-#endif
 
 #ifdef min
 #undef min
@@ -22,12 +18,30 @@
 #include "cereal/types/memory.hpp"
 #include "cereal/archives/binary.hpp"
 #include <fstream>
+#include <sstream>
+#include <string>
+#include <stdexcept>
 #include <sys/stat.h>
 #include "JRSystem.h"
 #include "VJR200.h"
 #include "CjrFormat.h"
 #include "Jr2Format.h"
 #include "SerializeGlobal.h"
+
+namespace {
+    const uint32_t MAX_TAPE_STATE_SIZE = 65536;
+    const std::streamoff MAX_STATE_FILE_SIZE = 64 * 1024 * 1024;
+
+    uint8_t GetCurrentTapeType()
+    {
+        if (g_pTapeFormat == nullptr) return 0;
+        const TCHAR* type = g_pTapeFormat->GetType();
+        if (type == nullptr) return 0;
+        if (_tcscmp(type, _T("CJR")) == 0) return 1;
+        if (_tcscmp(type, _T("JR2")) == 0) return 2;
+        return 0;
+    }
+}
 
 JRSystem::JRSystem() : step(0), stateSave(-1), stateLoad(-1)
 {
@@ -82,7 +96,6 @@ int JRSystem::Init()
         }
     }
 
-#ifndef _ANDROID
     switch (g_prOutput) {
 	case (int)PrinterOutput::TEXT:
 		pPrinter = new TextPrinter;
@@ -105,7 +118,6 @@ int JRSystem::Init()
 			return 7;
 		}
 	}
-#endif
 
     if (pCpu == nullptr)
         pCpu = new m6800_cpu_device();
@@ -159,12 +171,10 @@ void JRSystem::Dispose()
         delete pAddress;
         pAddress = nullptr;
     }
-#ifndef _ANDROID
     if (pPrinter != nullptr) {
 		delete pPrinter;
 		pPrinter = nullptr;
 	}
-#endif
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -179,6 +189,10 @@ void JRSystem::Reset()
         g_pTapeFormat = nullptr;
     }
 
+    if (pAddress != nullptr) {
+        pAddress->SetFddBank(0);
+    }
+
     pCpu->device_start();
     pCpu->device_reset();
 }
@@ -190,11 +204,16 @@ void JRSystem::Reset()
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void JRSystem::StepRun()
 {
-    step = (int)(CLOCK * g_cpuScale * 0.01f / g_refRate);
+    if (pCpu == nullptr || pMn1271 == nullptr)
+        return;
+
+    int refRate = (g_refRate > 0) ? g_refRate : 60;
+    step = (int)(CLOCK * g_cpuScale * 0.01f / refRate);
     switch (g_debug)
     {
         case -1:// -1 = 通常実行
             pCpu->run(step);
+            pMn1271->FlushSoundBuffer(true);
             break;
         case 0:// 0 = 停止
 
@@ -239,55 +258,160 @@ void JRSystem::SetLoadState(int idx)
     stateLoad = idx;
 }
 
-void JRSystem::Save()
+bool JRSystem::SaveStateToString(std::string& outData)
 {
-    TCHAR pathFname[MAX_PATH];
+    if (pAddress == nullptr || pCrtc == nullptr || pMn1271 == nullptr ||
+        pMn1544 == nullptr || pCpu == nullptr || pFddSystem == nullptr ||
+        pFddSystem->pFdc == nullptr) {
+        return false;
+    }
 
-    GetStateFilePathName(pathFname, stateSave);
-    try {
-        std::ofstream os(pathFname, std::ios::binary);
-        cereal::BinaryOutputArchive archive(os);
+    std::ostringstream oss(std::ios::binary);
+    {
+        cereal::BinaryOutputArchive archive(oss);
 
         SerializeGlobal global;
         archive(global);
         archive(*pAddress);
+        pCrtc->UpdateGetVal();
         archive(*pCrtc);
         archive(*pMn1271);
         archive(*pMn1544);
         archive(*pCpu);
-		archive(*pFddSystem);
-		archive(*(pFddSystem->pFdc));
+        archive(*pFddSystem);
+        archive(*(pFddSystem->pFdc));
 
-        if (g_pTapeFormat != nullptr) {
-            switch (CheckFileFormat(g_pTapeFormat->GetFileName())) {
-                case 1:
-                    archive(*((CjrFormat*)g_pTapeFormat));
-                    break;
-                case 2:
-                    archive(*((Jr2Format*)g_pTapeFormat));
-                    break;
+        uint8_t tapeType = GetCurrentTapeType();
+        std::string tapeBytes;
+        if (tapeType == 1 || tapeType == 2) {
+            std::ostringstream tapeOss(std::ios::binary);
+            {
+                cereal::BinaryOutputArchive tapeArchive(tapeOss);
+                if (tapeType == 1) {
+                    tapeArchive(*((CjrFormat*)g_pTapeFormat));
+                }
+                else {
+                    tapeArchive(*((Jr2Format*)g_pTapeFormat));
+                }
             }
+            tapeBytes = tapeOss.str();
         }
 
+        uint32_t tapeDataSize = static_cast<uint32_t>(tapeBytes.size());
+        archive(tapeType, tapeDataSize);
+        if (tapeDataSize > 0) {
+            archive(cereal::binary_data(tapeBytes.data(), tapeDataSize));
+        }
+    }
 
+    outData = oss.str();
+    return !outData.empty();
+}
 
+void JRSystem::LoadStateFromString(const std::string& inData, bool& outMutated)
+{
+    outMutated = false;
 
+    if (pAddress == nullptr || pCrtc == nullptr || pMn1271 == nullptr ||
+        pMn1544 == nullptr || pCpu == nullptr || pFddSystem == nullptr ||
+        pFddSystem->pFdc == nullptr) {
+        throw std::runtime_error("System is not initialized");
+    }
+
+    std::istringstream iss(inData, std::ios::binary);
+    cereal::BinaryInputArchive archive(iss);
+
+    SerializeGlobal global;
+    archive(global);
+    outMutated = true;
+
+    archive(*pAddress);
+    archive(*pCrtc);
+    archive(*pMn1271);
+    archive(*pMn1544);
+    archive(*pCpu);
+    pMn1271->SyncIrqLine();
+    archive(*pFddSystem);
+    archive(*(pFddSystem->pFdc));
+
+    uint8_t savedTapeType = 0;
+    uint32_t tapeDataSize = 0;
+    archive(savedTapeType, tapeDataSize);
+    if (savedTapeType > 2 || tapeDataSize > MAX_TAPE_STATE_SIZE) {
+        throw std::runtime_error("Invalid tape state header");
+    }
+    if ((savedTapeType == 0 && tapeDataSize != 0) || (savedTapeType != 0 && tapeDataSize == 0)) {
+        throw std::runtime_error("Inconsistent tape state size");
+    }
+
+    std::string tapeBytes;
+    if (tapeDataSize > 0) {
+        tapeBytes.resize(tapeDataSize);
+        archive(cereal::binary_data(&tapeBytes[0], tapeDataSize));
+    }
+
+    uint8_t currentTapeType = GetCurrentTapeType();
+    if (savedTapeType != 0 && savedTapeType == currentTapeType) {
+        std::istringstream tapeIss(tapeBytes, std::ios::binary);
+        cereal::BinaryInputArchive tapeArchive(tapeIss);
+        if (currentTapeType == 1) {
+            tapeArchive(*((CjrFormat*)g_pTapeFormat));
+        }
+        else if (currentTapeType == 2) {
+            tapeArchive(*((Jr2Format*)g_pTapeFormat));
+        }
+    }
+    else if (g_pTapeFormat != nullptr) {
+        if (currentTapeType == 1) {
+            g_pTapeFormat->remoteOff();
+        }
+        else if (currentTapeType == 2) {
+            ((Jr2Format*)g_pTapeFormat)->ResetActiveState();
+        }
+    }
+}
+
+void JRSystem::Save()
+{
+    TCHAR pathFname[MAX_PATH];
+    std::basic_string<TCHAR> tmpPath;
+
+    GetStateFilePathName(pathFname, stateSave);
+    tmpPath = pathFname;
+    tmpPath += _T(".tmp");
+
+    try {
+        std::string stateData;
+        if (!SaveStateToString(stateData)) {
+            throw std::runtime_error("Failed to serialize state");
+        }
+
+        std::ofstream os(tmpPath.c_str(), std::ios::binary | std::ios::trunc);
+        if (!os.is_open()) {
+            throw std::runtime_error("Failed to open temp state file");
+        }
+        os.write(stateData.data(), static_cast<std::streamsize>(stateData.size()));
+        os.flush();
+        bool writeOk = os.good();
+        os.close();
+        if (!writeOk || os.fail()) {
+            throw std::runtime_error("Failed to write temp state file");
+        }
+
+        if (!MoveFileEx(tmpPath.c_str(), pathFname, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            throw std::runtime_error("Failed to replace state file");
+        }
     }
     catch (...) {
-#ifdef _ANDROID
-		stateSave = -1;
-        __android_log_write(ANDROID_LOG_DEBUG, "JRSYstem.Save","ステートセーブに失敗しました");
-		throw(2);
-#else
-		stateSave = -1;
-		MessageBox(g_hMainWnd, g_strTable[(int)Msg::Failed_to_save_the_state_file], g_strTable[(int)Msg::Error], MB_OK | MB_ICONERROR);
-#endif
+        if (!tmpPath.empty()) {
+            DeleteFile(tmpPath.c_str());
+        }
+        stateSave = -1;
+        MessageBox(g_hMainWnd, g_strTable[(int)Msg::Failed_to_save_the_state_file], g_strTable[(int)Msg::Error], MB_OK | MB_ICONERROR);
     }
 
-#ifndef _ANDROID
-	stateSave = -1;
-	SetMenuItemForStateSaveLoad();
-#endif
+    stateSave = -1;
+    SetMenuItemForStateSaveLoad();
 }
 
 
@@ -300,53 +424,54 @@ void JRSystem::Load()
     int st = _tstat(pathFname, &buf);
     if (st != 0) return;
 
+    std::string backupData;
+    bool hasBackup = false;
+    bool stateMutated = false;
+
     try {
-        std::ifstream is(pathFname, std::ios::binary);
-        cereal::BinaryInputArchive archive(is);
+        std::ifstream is(pathFname, std::ios::binary | std::ios::ate);
+        if (!is.is_open()) {
+            throw std::runtime_error("Failed to open state file");
+        }
 
-        SerializeGlobal global;
-        archive(global);
-        archive(*pAddress);
-        archive(*pCrtc);
-        archive(*pMn1271);
-        archive(*pMn1544);
-        archive(*pCpu);
-		archive(*pFddSystem);
-		archive(*(pFddSystem->pFdc));
+        std::streamoff fileSize = is.tellg();
+        if (fileSize <= 0 || fileSize > MAX_STATE_FILE_SIZE) {
+            throw std::runtime_error("Invalid state file size");
+        }
+        is.seekg(0, std::ios::beg);
 
-        if (g_pTapeFormat != nullptr) {
-            switch (CheckFileFormat(g_pTapeFormat->GetFileName())) {
-                case 1:
-                    archive(*((CjrFormat*)g_pTapeFormat));
-                    break;
-                case 2:
-                    archive(*((Jr2Format*)g_pTapeFormat));
-                    break;
+        std::string fileData(static_cast<size_t>(fileSize), '\0');
+        if (!is.read(&fileData[0], fileSize) || is.gcount() != fileSize) {
+            throw std::runtime_error("Failed to read state file");
+        }
+        is.close();
+
+        hasBackup = SaveStateToString(backupData);
+        LoadStateFromString(fileData, stateMutated);
+    }
+    catch (TCHAR* c)
+    {
+        if (stateMutated && hasBackup) {
+            try {
+                bool dummy = false;
+                LoadStateFromString(backupData, dummy);
+            }
+            catch (...) {
             }
         }
+        stateLoad = -1;
+        MessageBox(g_hMainWnd, c, g_strTable[(int)Msg::Caution], MB_OK | MB_ICONEXCLAMATION);
     }
-#ifdef _ANDROID
-	catch (int e) {
-		stateLoad = -1;
-		throw (e);
-	}
-#else
-	catch (TCHAR* c)
-	{
-		stateLoad = -1;
-		MessageBox(g_hMainWnd, c, g_strTable[(int)Msg::Caution], MB_OK | MB_ICONEXCLAMATION);
-}
-#endif
-	catch (...) {
-#ifdef _ANDROID
-		__android_log_write(ANDROID_LOG_DEBUG, "JRSYstem.Load", "ステートロードに失敗しました");
-		stateLoad = -1;
-		throw(1);
-#else
-		stateLoad = -1;
-		MessageBox(g_hMainWnd, g_strTable[(int)Msg::Failed_to_load_the_state_file], g_strTable[(int)Msg::Error], MB_OK | MB_ICONEXCLAMATION);
-#endif
-
-
+    catch (...) {
+        if (stateMutated && hasBackup) {
+            try {
+                bool dummy = false;
+                LoadStateFromString(backupData, dummy);
+            }
+            catch (...) {
+            }
+        }
+        stateLoad = -1;
+        MessageBox(g_hMainWnd, g_strTable[(int)Msg::Failed_to_load_the_state_file], g_strTable[(int)Msg::Error], MB_OK | MB_ICONEXCLAMATION);
     }
 }

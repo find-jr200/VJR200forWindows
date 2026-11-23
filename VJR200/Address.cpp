@@ -9,9 +9,7 @@
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 #include "stdafx.h"
-#ifndef _ANDROID
 #include <shlobj.h>
-#endif
 #include "JRSystem.h"
 #include "CjrFormat.h"
 #include "Address.h"
@@ -31,6 +29,7 @@ Address::~Address()
 {
     if (memory != nullptr) delete[] memory;
 	if (attribute != nullptr) delete[] attribute;
+	if (fddRam != nullptr) delete[] fddRam;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -44,12 +43,18 @@ bool Address::Init()
     if (memory == nullptr)
         return false;
 
-    attribute = new DevType[MEM_SIZE];
+    attribute = new uint8_t[MEM_SIZE];
     if (attribute == nullptr)
+        return false;
+
+    fddRam = new uint8_t[FDD_RAM_SIZE];
+    if (fddRam == nullptr)
         return false;
 
     memset(memory, 0, 0xffff);
 	SetRamPattern(0, 0x8000);
+	InitFddRam();
+	bFddRamBank = false;
 
 	// ユーザー定義RAMのパターン
     for (int i = 0xc001; i < 0xc100; i += 2) {
@@ -60,53 +65,84 @@ bool Address::Init()
     }
 
     for (int i = 0; i < 0x8000; ++i) {
-        attribute[i] = DevType::Ram;
+        attribute[i] = (uint8_t)DevType::Ram;
     }
     if (g_bRamExpand1) { // RAM拡張1
         for (int i = 0x8000; i < 0xa000; ++i) {
-            attribute[i] = DevType::Ram;
+            attribute[i] = (uint8_t)DevType::Ram;
         }
     }
     else {
         for (int i = 0x8000; i < 0xa000; ++i) {
-            attribute[i] = DevType::None;
+            attribute[i] = (uint8_t)DevType::None;
         }
     }
     if (g_bRamExpand2) { // RAM拡張2
         for (int i = 0xa000; i < 0xc000; ++i) {
-            attribute[i] = DevType::Ram;
+            attribute[i] = (uint8_t)DevType::Ram;
         }
     }
     else {
         for (int i = 0xa000; i < 0xc000; ++i) {
-            attribute[i] = DevType::Rom;
+            attribute[i] = (uint8_t)DevType::Rom;
         }
     }
     for (int i = 0xc000; i < 0xc800; ++i) {
-        attribute[i] = DevType::Ram;
+        attribute[i] = (uint8_t)DevType::Ram;
     }
     for (int i = 0xc800; i < 0xca00; ++i) {
-        attribute[i] = DevType::Mn1271;
+        attribute[i] = (uint8_t)DevType::Mn1271;
     }
     for (int i = 0xca00; i < 0xcc00; ++i) {
-        attribute[i] = DevType::Crtc;
+        attribute[i] = (uint8_t)DevType::Crtc;
     }
     for (int i = 0xcc00; i < 0xd000; ++i) {
-        attribute[i] = DevType::None;
+        attribute[i] = (uint8_t)DevType::None;
     }
     for (int i = 0xd000; i < 0xd800; ++i) {
-        attribute[i] = DevType::Ram;
+        attribute[i] = (uint8_t)DevType::Ram;
     }
     for (int i = 0xd800; i < 0xe000; ++i) {
-        attribute[i] = DevType::None;
+        attribute[i] = (uint8_t)DevType::None;
     }
     for (int i = 0xe000; i < 0x10000; ++i) {
-        attribute[i] = DevType::Rom;
+        attribute[i] = (uint8_t)DevType::Rom;
     }
 
     return true;
 }
 
+
+
+namespace {
+	void FillRamPattern(uint8_t* buffer, uint16_t sAddress, uint16_t eAddress)
+	{
+		switch (g_ramInitPattern) {
+		case 0:
+			for (int i = sAddress; i < eAddress; i += 4) {
+				if ((i & 0x100) == 0) {
+					buffer[i] = 0xff;
+					buffer[i + 1] = 0xff;
+				}
+				else {
+					buffer[i + 2] = 0xff;
+					buffer[i + 3] = 0xff;
+				}
+			}
+			break;
+		case 1:
+			for (int i = sAddress; i < eAddress; i += 2) {
+				if ((i & 0x80) == 0) {
+					buffer[i + 1] = 0xff;
+				}
+				else {
+					buffer[i] = 0xff;
+				}
+			}
+			break;
+		}
+	}
+}
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -116,33 +152,35 @@ bool Address::Init()
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Address::SetRamPattern(uint16_t sAddress, uint16_t eAddress)
 {
-	switch (g_ramInitPattern) {
-	case 0:
-		for (int i = sAddress; i < eAddress; i += 4) {
-			if ((i & 0x100) == 0) {
-				memory[i] = 0xff;
-				memory[i + 1] = 0xff;
-			}
-			else {
-				memory[i + 2] = 0xff;
-				memory[i + 3] = 0xff;
-			}
-		}
-		break;
-	case 1:
-		for (int i = sAddress; i < eAddress; i += 2) {
-			if ((i & 0x80) == 0) {
-				memory[i + 1] = 0xff;
-			}
-			else {
-				memory[i] = 0xff;
-			}
-		}
-		break;
-	}
+	FillRamPattern(memory, sAddress, eAddress);
 }
 
 
+////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// FDD拡張RAM初期化
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////
+void Address::InitFddRam()
+{
+	if (fddRam == nullptr)
+		return;
+
+	memset(fddRam, 0, FDD_RAM_SIZE);
+	FillRamPattern(fddRam, 0, FDD_RAM_SIZE);
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// FDDバンク切替 ($CCFF)
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////
+void Address::SetFddBank(uint8_t val)
+{
+	if (!g_bDetachFdd && g_bFddEnabled)
+		bFddRamBank = (val & 1) != 0;
+}
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -175,20 +213,25 @@ uint8_t Address::ReadByte(uint16_t address)
 		_tcscpy(g_RWBreak, s);
 	}
 
-    DevType d = attribute[address];
+    if (bFddRamBank && fddRam != nullptr && address >= 0x8000 && address <= 0xbfff) {
+        ++g_dramWait;
+        return fddRam[address - 0x8000];
+    }
+
+    uint8_t d = (uint8_t)attribute[address];
     switch (d)
     {
-        case DevType::None:
+        case (uint8_t)DevType::None:
             return 0;
             break;
-        case DevType::Rom:
+        case (uint8_t)DevType::Rom:
             return memory[address];
             break;
-        case DevType::Ram:
+        case (uint8_t)DevType::Ram:
             if (address >= 0 && address <= 0xbfff) ++g_dramWait;
             return memory[address];
             break;
-        case DevType::Mn1271:
+        case (uint8_t)DevType::Mn1271:
         {
             int i = address - 0xc800;
             while (i >= 32)
@@ -196,13 +239,13 @@ uint8_t Address::ReadByte(uint16_t address)
             return sys.pMn1271->Read(i);
             break;
         }
-        case DevType:: Crtc:
+        case (uint8_t)DevType:: Crtc:
         {
             int i = address - 0xca00;
             return sys.pCrtc->Read(i);
             break;
         }
-		case DevType::Fdd:
+		case (uint8_t)DevType::Fdd:
 		{
 			int i = address - 0xcc00;
 			return sys.pFddSystem->Read(i);
@@ -221,19 +264,23 @@ uint8_t Address::ReadByte(uint16_t address)
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 uint8_t Address::ReadByteForDebug(uint16_t address)
 {
-    DevType d = attribute[address];
+    if (bFddRamBank && fddRam != nullptr && address >= 0x8000 && address <= 0xbfff) {
+        return fddRam[address - 0x8000];
+    }
+
+    uint8_t d = attribute[address];
     switch (d)
     {
-        case DevType::None:
+        case (uint8_t)DevType::None:
             return 0;
             break;
-        case DevType::Rom:
+        case (uint8_t)DevType::Rom:
             return memory[address];
             break;
-        case DevType::Ram:
+        case (uint8_t)DevType::Ram:
             return memory[address];
             break;
-        case DevType::Mn1271:
+        case (uint8_t)DevType::Mn1271:
         {
             int i = address - 0xc800;
             while (i >= 32)
@@ -241,13 +288,13 @@ uint8_t Address::ReadByteForDebug(uint16_t address)
             return sys.pMn1271->ReadForDebug(i);
             break;
         }
-        case DevType::Crtc:
+        case (uint8_t)DevType::Crtc:
         {
             int i = address - 0xca00;
             return sys.pCrtc->Read(i);
             break;
         }
-		case DevType::Fdd:
+		case (uint8_t)DevType::Fdd:
 		{
 			int i = address - 0xcc00;
 			return sys.pFddSystem->ReadForDebug(i);
@@ -289,18 +336,24 @@ void Address::WriteByte(uint16_t address, uint8_t b)
 		_tcscpy(g_RWBreak, s);
 	}
 
-    DevType d = attribute[address];
+    if (bFddRamBank && fddRam != nullptr && address >= 0x8000 && address <= 0xbfff) {
+        ++g_dramWait;
+        fddRam[address - 0x8000] = b;
+        return;
+    }
+
+    uint8_t d = (uint8_t)attribute[address];
     switch (d)
     {
-        case DevType::None:
+        case (uint8_t)DevType::None:
             break;
-        case DevType::Rom:
+        case (uint8_t)DevType::Rom:
             break;
-        case DevType::Ram:
+        case (uint8_t)DevType::Ram:
             if (address >= 0 && address <= 0xbfff) ++g_dramWait;
             memory[address] = b;
             break;
-        case DevType::Mn1271:
+        case (uint8_t)DevType::Mn1271:
         {
             int i = address - 0xc800;
             while (i >= 32)
@@ -308,13 +361,13 @@ void Address::WriteByte(uint16_t address, uint8_t b)
             sys.pMn1271->Write(i, b);
             break;
         }
-        case DevType::Crtc:
+        case (uint8_t)DevType::Crtc:
         {
             int i = address - 0xca00;
             sys.pCrtc->Write(i, b);
             break;
         }
-		case DevType::Fdd:
+		case (uint8_t)DevType::Fdd:
 		{
 			int i = address - 0xcc00;
 			sys.pFddSystem->Write(i, b);
@@ -368,17 +421,13 @@ BOOL Address::LoadRomFile()
 				g_bFddEnabled = true;
 				memcpy(&memory[0xd800], buff, 2048);
 
-				memset(&memory[0x8000], 0, 16384);
-				SetRamPattern(0x8000, 0xbfff);
-
-				for (int i = 0x8000; i <= 0xbfff; ++i) {
-					attribute[i] = DevType::Ram;
-				}
+				InitFddRam();
+				bFddRamBank = false;
 				for (int i = 0xd800; i <= 0xdfff; ++i) {
-					attribute[i] = DevType::Rom;
+					attribute[i] = (uint8_t)DevType::Rom;
 				}
 				for (int i = 0xcc00; i <= 0xccff; ++i) {
-					attribute[i] = DevType::Fdd;
+					attribute[i] = (uint8_t)DevType::Fdd;
 				}
 			}
 
@@ -395,7 +444,6 @@ BOOL Address::LoadRomFile()
 // メモリ内容をファイルとして書き出し
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-#ifndef _ANDROID
 bool Address::SaveDumpFile()
 {
 	FILE *fp = nullptr;
@@ -429,7 +477,6 @@ bool Address::SaveDumpFile()
 	if (buff != nullptr) delete[] buff;
 	return bResult;
 }
-#endif
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //

@@ -1,4 +1,4 @@
-// license:BSD-3-Clause
+﻿// license:BSD-3-Clause
 // copyright-holders:FIND
 #ifndef __APPSETTINGXML_H__
 #define __APPSETTINGXML_H__

@@ -140,7 +140,7 @@ HRESULT DisasmWindow::Init()
 			0,
 			300,
 			rect.bottom,
-			g_hMainWnd,
+			NULL,
 			NULL,
 			g_hInst,
 			nullptr
@@ -526,8 +526,11 @@ LRESULT CALLBACK WndProcDisasmWindow(HWND hWnd, UINT message, WPARAM wParam, LPA
 	}
 	case WM_DESTROY:
 		g_bDisasmWindow = false;
-		CheckMenuItem(GetMenu(g_hMainWnd), IDM_TOOL_DISASSEMBLEWINDOW, MF_UNCHECKED);
+		if (HMENU hMenu = GetMenu(g_hMainWnd)) {
+			CheckMenuItem(hMenu, IDM_TOOL_DISASSEMBLEWINDOW, MF_UNCHECKED);
+		}
 		delete g_pDisasmWindow;
+		g_pDisasmWindow = nullptr;
 		break;
 
 	default:

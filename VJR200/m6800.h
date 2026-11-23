@@ -74,6 +74,7 @@ public:
     virtual void device_start();
     virtual void device_reset();
     void irq();
+    void clear_irq();
     void nmi();
     void GetRegister(uint16_t& pc, uint16_t& sp, uint16_t& x, uint8_t& a, uint8_t& b, uint8_t& cc, uint16_t & ppc);
     void CHECK_IRQ_LINES();
@@ -125,6 +126,8 @@ protected:
     int     m_port2_written;
     int     m_icount;
     int     m_latch09;
+    int     m_remainCycles;   /* remaining clock cycles for current instruction / interrupt */
+    bool    m_irq_inhibit;    /* inhibit IRQ check for one instruction after CLI/SEI/TAP */
 
     PAIR    m_timer_over;
     PAIR m_ea;        /* effective address */
@@ -418,7 +421,7 @@ inline void m6800_cpu_device::serialize(Archive & ar, std::uint32_t const versio
     ar(m_icount, m_latch09);
     ar(cereal::binary_data(&m_timer_over, sizeof(PAIR)));
     ar(cereal::binary_data(&m_ea, sizeof(PAIR)));
-
+    ar(m_remainCycles, m_irq_inhibit);
 }
 
 #endif /* __M6800_H__ */

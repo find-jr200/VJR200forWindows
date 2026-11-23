@@ -658,6 +658,9 @@ void CjrFormat::WriteByte(uint8_t b)
 uint8_t CjrFormat::GetLoadData()
 {
 	bCountStart = true;
+	if (pLoadData == nullptr || pointer >= loadDataSize || pointer >= static_cast<uint32_t>(ALLOC_SIZE)) {
+		return 0;
+	}
 	return *(pLoadData + pointer);
 }
 
@@ -666,14 +669,13 @@ uint8_t CjrFormat::GetLoadData()
 // CPUの消費クロック分カウンタを進める
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-void CjrFormat::TickCounter(int c)
+void CjrFormat::TickCounter()
 {
 	if (!bCountStart) return;
 
-	counter += c;
-	if (counter >= DATA_CYCLE) {
+	if (++counter >= DATA_CYCLE) {
 		counter = 0;
-		if (pointer <loadDataSize)
+		if (pointer < loadDataSize && pointer < static_cast<uint32_t>(ALLOC_SIZE))
 			++pointer;
 	}
 }

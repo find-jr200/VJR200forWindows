@@ -1,4 +1,4 @@
-////////////////////////////////////////////////////////////
+﻿////////////////////////////////////////////////////////////
 // DiskImage File
 //
 // Written by Manuke
@@ -71,7 +71,7 @@ int CDiskImageFile::Load(
 	const std::wstring& fstrFileName, bool bReadOnly)
 {
 	m_bReadOnly = bReadOnly;
-	// m_pDiskImageFileOpenCallback�ŌĂ΂��֐���FddSystem::DiskImageFileOpen
+	// m_pDiskImageFileOpenCallbackで呼ばれる関数はFddSystem::DiskImageFileOpen
 	int nResult = m_pDiskImageFileOpenCallback(fstrFileName, m_bReadOnly, m_pbtData, m_dwSize);
 		if (nResult == ERR_NOERROR) {
 		uint8_t* pbtData = m_pbtData;

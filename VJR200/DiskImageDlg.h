@@ -1,4 +1,4 @@
-#ifndef __DISKIMAGEDLG_H__
+﻿#ifndef __DISKIMAGEDLG_H__
 #define __DISKIMAGEDLG_H__
 #include "PC88Fdc.h"
 #include "DiskImageCollection.h"

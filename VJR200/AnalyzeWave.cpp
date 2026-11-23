@@ -9,10 +9,8 @@
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 #include "stdafx.h"
-#ifndef _ANDROID
 #include <Shlobj.h>
 #include <Shlwapi.h>
-#endif
 #include <iostream>
 #include <fstream>
 #include <sys/stat.h>
@@ -130,16 +128,9 @@ bool AnalyzeWave::WriteCjrFile()
 	uint8_t* writeData;
 	int dataSize;
 
-#ifdef _ANDROID
-    if (g_dataPath == nullptr) return false;
-	_tcscpy(writePath, g_dataPath);
-	_tcscpy(writeFileName, writePath);
-	_tcscat(writeFileName, _T("/save.cjr"));
-#else
 	SHGetFolderPath(NULL, CSIDL_MYDOCUMENTS, NULL, NULL, writePath);
 	_tcscpy(writeFileName, writePath);
 	_tcscat(writeFileName, _T("\\save.cjr"));
-#endif
 
 	struct _stat stbuf;
 	int st = _tstat(writeFileName, &stbuf);
@@ -147,18 +138,12 @@ bool AnalyzeWave::WriteCjrFile()
 	int i = 1;
 	while (st == 0 && ((stbuf.st_mode & S_IFMT) == S_IFREG)) {
 		TCHAR c[20];
-#ifndef _ANDROID
 		wsprintf(c, _T("\\save%d.cjr"), i);
-#else
-        wsprintf(c, _T("/save%d.cjr"), i);
-#endif
 		_tcscpy(writeFileName, writePath);
 		_tcscat(writeFileName, c);
 		++i;
 		if (i >= 1000) {
-#ifndef _ANDROID
 			MessageBox(g_hMainWnd, g_strTable[(int)Msg::Failed_to_open_the_file], g_strTable[(int)Msg::Error], MB_OK | MB_ICONERROR);
-#endif
 			return false;
 		}
 		st = _tstat(writeFileName, &stbuf);
