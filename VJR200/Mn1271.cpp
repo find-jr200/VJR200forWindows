@@ -529,10 +529,10 @@ uint8_t Mn1271::Read(uint8_t r)
 		break;
 	case 0x17:
 		b = reg[r];
-		reg18ReadBuf = reg[0x18];
+		//reg18ReadBuf = reg[0x18];
 		break;
 	case 0x18:
-		b = reg18ReadBuf;
+		b = reg[r]; // ここがレジャックで影響する！！！！！！！！！！！！！！！
 		break;
 	case 0x19:
 		b = reg[r];
@@ -542,10 +542,10 @@ uint8_t Mn1271::Read(uint8_t r)
 		break;
 	case 0x1a:
 		b = reg[r];
-		reg1bReadBuf = reg[0x1b];
+		// reg1bReadBuf = reg[0x1b];
 		break;
 	case 0x1b:
-		b = reg1bReadBuf;
+		b = reg[r];
 		break;
 	case 0x1c:
 		b = reg[r];
