@@ -277,16 +277,6 @@ enum
     M6800_TX_STATE_READY
 };
 
-/* operate one instruction for */
-#define ONE_MORE_INSN() {       \
-	uint8_t ireg;                             \
-	pPPC = pPC;                             \
-	ireg=M_RDOP(PCD);                       \
-	PC++;                                   \
-	(this->*m_insn[ireg])();               \
-	increment_counter(m_cycles[ireg]);    \
-}
-
 /* CC masks                       HI NZVC
                                 7654 3210   */
 #define CLR_HNZVC   CC&=0xd0
@@ -439,23 +429,13 @@ const uint8_t m6800_cpu_device::cycles_6800[256] =
 
 #undef XX // /invalid opcode unknown cc
 
-#define EAT_CYCLES                                                  \
-{                                                                   \
-	int cycles_to_eat;                                              \
-																	\
-	cycles_to_eat = timer_next - CTD;                               \
-	if( cycles_to_eat > m_icount) cycles_to_eat = m_icount; \
-	if (cycles_to_eat > 0)                                          \
-	{                                                               \
-		increment_counter(cycles_to_eat);                         \
-	}                                                               \
-}
-
 
 m6800_cpu_device::m6800_cpu_device()
         : m_has_io(false)
         , m_insn(m6800_insn)
         , m_cycles(cycles_6800)
+        , m_remainCycles(0)
+        , m_irq_inhibit(false)
 {
     m_clock_divider = 1;
 
@@ -479,7 +459,7 @@ void m6800_cpu_device::enter_interrupt(const char *message,uint16_t irq_vector)
 {
     if( m_wai_state & M6800_WAI )
     {
-        m_icount -= 4;
+        m_remainCycles += 4;
         m_wai_state &= ~M6800_WAI;
     }
     else
@@ -489,7 +469,7 @@ void m6800_cpu_device::enter_interrupt(const char *message,uint16_t irq_vector)
         PUSHBYTE(A);
         PUSHBYTE(B);
         PUSHBYTE(CC);
-        m_icount -= 26; // JR-200
+        m_remainCycles += 26; // JR-200
 
     }
     SEI;
@@ -506,6 +486,11 @@ void m6800_cpu_device::GetRegister(uint16_t & pc, uint16_t & sp, uint16_t & x, u
 void m6800_cpu_device::irq()
 {
     execute_set_input(INPUT_LINE_IRQ0, ASSERT_LINE);
+}
+
+void m6800_cpu_device::clear_irq()
+{
+    execute_set_input(INPUT_LINE_IRQ0, CLEAR_LINE);
 }
 
 void m6800_cpu_device::nmi()
@@ -529,12 +514,11 @@ void m6800_cpu_device::CHECK_IRQ_LINES()
     else
     {
         if (m_irq_state[M6800_IRQ_LINE] != CLEAR_LINE)
-        {   /* standard IRQ */
+        {   /* standard IRQ (level-triggered) */
             if (!(CC & 0x10))
             {
                 enter_interrupt("M6800 '%s' take IRQ1\n", 0xfff8);
                 //standard_irq_callback(M6800_IRQ_LINE);
-                m_irq_state[M6800_IRQ_LINE] = CLEAR_LINE;
             }
         }
     }
@@ -578,6 +562,8 @@ void m6800_cpu_device::device_start()
     m_irq_state[0] = m_irq_state[1] = m_irq_state[2] = 0;
 
     m_icount = 0;
+    m_remainCycles = 0;
+    m_irq_inhibit = false;
 }
 
 
@@ -610,6 +596,8 @@ void m6800_cpu_device::device_reset()
     m_trcsr_read_rdrf = 0;
     m_ext_serclock = 0;
     m_use_ext_serclock = false;
+    m_remainCycles = 0;
+    m_irq_inhibit = false;
 }
 
 
@@ -631,54 +619,74 @@ void m6800_cpu_device::execute_set_input(int irqline, int state)
 int m6800_cpu_device::run(int steps)
 {
     uint8_t ireg;
-    int c = 0;
+    int totalCycles = 0;
 
     m_icount = steps;
     CLEANUP_COUNTERS();
 
-    do
+    while (m_icount > 0 || m_remainCycles > 0)
     {
-        if (m_wai_state & M6800_WAI)
+        if (m_remainCycles == 0)
         {
-            // EAT_CYCLES;
-            c = 10;
+            if (m_wai_state & M6800_WAI)
+            {
+                m_remainCycles = 1;
+            }
+            else
+            {
+                g_dramWait = 0;
+                pPPC = pPC;
+                ireg = M_RDOP(PCD);
+                g_prePC = PC;
+                PC++;
+                (this->*m_insn[ireg])();
+                int c = m_cycles[ireg] + g_dramWait;
+                m_remainCycles = c;
+            }
         }
-        else
+
+        if (m_remainCycles > 0)
         {
-			g_dramWait = 0;
-			pPPC = pPC;
-			ireg = M_RDOP(PCD);
-			g_prePC = PC;
-			PC++;
-            (this->*m_insn[ireg])();
-            c = m_cycles[ireg] + g_dramWait - (sys.pMn1271->IsCheatLoading() ? 2 : 0);
+            --m_remainCycles;
+            increment_counter(1);
+            ++totalCycles;
+
+            // 周辺チップのカウンタの操作（1クロックずつ）
+            sys.pMn1271->TickTimerCounter();
+            sys.pCrtc->TickCounter();
+            sys.pMn1544->TickCounter();
+            if (g_bFddEnabled == true && g_bDetachFdd == false)
+                sys.pFddSystem->TickCounter();
         }
 
-        increment_counter(c);
-        // 周辺チップのカウンタの操作
-        sys.pMn1271->TickTimerCounter(c);
-        sys.pCrtc->TickCounter(c);
-        sys.pMn1544->TickCounter(c);
-        if (g_bFddEnabled == true && g_bDetachFdd == false)
-    		sys.pFddSystem->TickCounter(c);
+        if (m_remainCycles == 0)
+        {
+            if (m_irq_inhibit)
+            {
+                m_irq_inhibit = false;
+            }
+            else
+            {
+                CHECK_IRQ_LINES();
+            }
 
-        CHECK_IRQ_LINES();
+            if (m_remainCycles == 0)
+            {
+                for (int i = 0; i < BREAKPOINT_NUM; ++i) {
+                    if (PCD == g_breakPoint[i]) { // ブレークポイントチェック
+                        g_debug = 0;
+                    }
+                }
 
-		for (int i = 0; i < BREAKPOINT_NUM; ++i) {
-			if (PCD == g_breakPoint[i]) { // ブレークポイントチェック
-				g_debug = 0;
-			}
-		}
+                if (g_debug != -1) {
+                    SetWatchList();
+                    SetJumpList();
+                    break;
+                }
+            }
+        }
+    }
 
-		if (g_debug != -1) {
-			SetWatchList();
-			SetJumpList();
-			break;
-		}
-
-
-    } while (m_icount>0);
-
-    return c;
+    return totalCycles;
 }
 

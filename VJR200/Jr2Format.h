@@ -1,7 +1,8 @@
-﻿// license:BSD-3-Clause
+// license:BSD-3-Clause
 // copyright-holders:FIND
 #ifndef __JR2FORMAT_H__
 #define __JR2FORMAT_H__
+#include <cstddef>
 #include <cstdint>
 #include "ITapeFormat.h"
 #include <cereal/cereal.hpp>
@@ -19,7 +20,7 @@ public:
 	virtual const TCHAR* GetFileName();
 	virtual void WriteByte(uint8_t b);
 	virtual uint8_t GetLoadData();
-	virtual void TickCounter(int c);
+	virtual void TickCounter();
 	virtual uint32_t GetPoiner();
 	virtual void remoteOn();
 	virtual void remoteOff();
@@ -30,14 +31,20 @@ public:
 	virtual void FF();
 	virtual void Rew();
     virtual void SetReadOnly(bool b);
+	void ResetActiveState();
 
 	template<class Archive>
-	void serialize(Archive & ar, std::uint32_t const version);
+	void save(Archive & ar, std::uint32_t const version) const;
+	template<class Archive>
+	void load(Archive & ar, std::uint32_t const version);
 protected:
+	void SyncFileAfterLoad(bool bShouldOpen);
+	void FlushWriteBuffer();
 	static const uint8_t CHECK_ARRAY[12];
 	static const int DATA_BLOCK = 16;
 	static const int DATA_CYCLE = 279; // 1データあたりのCPUサイクル数
 	static const int BLANK_LENGTH = 500;
+	static const size_t WRITE_BUFFER_SIZE = 4096;
 
 	TCHAR fileName[MAX_PATH];
 	unsigned int majVer;
@@ -51,6 +58,8 @@ protected:
 	bool bCountStart = false;
 	bool bWriting = false;
     bool bReadOnly = false;
+	uint8_t writeBuffer[WRITE_BUFFER_SIZE] = {};
+	size_t writeBufferPos = 0;
 
 	class Pointer {
 	public:
@@ -79,10 +88,11 @@ protected:
                     }
 
 					if (outer->fp == nullptr) {
-#ifndef _ANDROID
 						MessageBox(g_hMainWnd, g_strTable[(int)Msg::Failed_to_open_the_file], g_strTable[(int)Msg::Error], MB_OK | MB_ICONERROR);
-#endif
 						return;
+					}
+					if (outer->writeBufferPos > 0) {
+						outer->FlushWriteBuffer();
 					}
 					fseek(outer->fp, (long)bytePointer, SEEK_SET);
 					fread(&b, sizeof(uint8_t), 1, outer->fp);
@@ -104,22 +114,28 @@ protected:
 };
 
 template<class Archive>
-inline void Jr2Format::serialize(Archive & ar, std::uint32_t const version)
+inline void Jr2Format::save(Archive & ar, std::uint32_t const version) const
 {
-	switch (version) {
-		case 1:
-			ar(majVer, minVer, counter, lastByte, lastBit);
-			ar(bCountStart, bWriting);
-			ar(pointer.bytePointer, pointer.bitPointer);
-			break;
-		case 2:
-			ar(majVer, minVer, counter, lastByte, lastBit);
-			ar(bCountStart, bWriting, bReadOnly);
-			ar(pointer.bytePointer, pointer.bitPointer);
-			break;
-		default:
-			break;
+	if (writeBufferPos > 0) {
+		const_cast<Jr2Format*>(this)->FlushWriteBuffer();
+		if (fp != nullptr) {
+			fflush(fp);
+		}
 	}
+	bool bFpOpen = (fp != nullptr);
+	ar(majVer, minVer, counter, lastByte, lastBit);
+	ar(bCountStart, bWriting, bReadOnly, bFpOpen);
+	ar(pointer.bytePointer, pointer.bitPointer);
+}
+
+template<class Archive>
+inline void Jr2Format::load(Archive & ar, std::uint32_t const version)
+{
+	bool bFpOpen = false;
+	ar(majVer, minVer, counter, lastByte, lastBit);
+	ar(bCountStart, bWriting, bReadOnly, bFpOpen);
+	ar(pointer.bytePointer, pointer.bitPointer);
+	SyncFileAfterLoad(bFpOpen);
 }
 
 

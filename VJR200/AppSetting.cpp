@@ -1,4 +1,4 @@
-﻿// license:BSD-3-Clause
+// license:BSD-3-Clause
 // copyright-holders:FIND
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
@@ -103,6 +103,7 @@ bool AppSetting::Read()
 	g_stereo3 = GetPrivateProfileInt(_T("Sound"), _T("stereo3"), 5, fileName);
 	g_bBGPlay = GetPrivateProfileInt(_T("Sound"), _T("bgPlay"), 0, fileName) == 1 ? true : false;
 	g_sBufferWriteInterval = GetPrivateProfileInt(_T("Sound"), _T("sBufferWriteInterval"), 60, fileName);
+	g_soundBufferMs = GetPrivateProfileInt(_T("Sound"), _T("soundBufferMs"), 40, fileName);
 
 	g_prOutput = GetPrivateProfileInt(_T("Printer"), _T("output"), 0, fileName);
 	g_prMaker = GetPrivateProfileInt(_T("Printer"), _T("maker"), 0, fileName);
@@ -204,6 +205,8 @@ void AppSetting::Write()
 	WritePrivateProfileString(_T("Sound"), _T("bgPlay"), buff, fileName);
 	wsprintf(buff, _T("%d"), g_sBufferWriteInterval);
 	WritePrivateProfileString(_T("Sound"), _T("sBufferWriteInterval"), buff, fileName);
+	wsprintf(buff, _T("%d"), g_soundBufferMs);
+	WritePrivateProfileString(_T("Sound"), _T("soundBufferMs"), buff, fileName);
 
 	wsprintf(buff, _T("%d"), g_prOutput);
 	WritePrivateProfileString(_T("Printer"), _T("output"), buff, fileName);

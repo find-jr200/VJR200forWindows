@@ -1,23 +1,23 @@
-//
+Ôªø//
 // Dialog
 //
 IDD_ABOUTBOX DIALOGEX 0, 0, 186, 218
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "ÉoÅ[ÉWÉáÉìèÓïÒ VJR200"
+CAPTION "„Éê„Éº„Ç∏„Éß„É≥ÊÉÖÂ†± VJR200"
 FONT 9, "MS UI Gothic", 400, 0, 0x80
 BEGIN
     DEFPUSHBUTTON   "OK",IDOK,129,197,50,14
 #ifdef _WIN64
-    LTEXT           "VJR200, Version 1.8.2 (64bit)",IDC_STATIC,47,12,91,8
+    LTEXT           "VJR200, Version 2.0.1 (64bit)",IDC_STATIC,47,12,91,8
 #else
-    LTEXT           "VJR200, Version 1.8.2 (32bit)",IDC_STATIC,47,12,91,8
+    LTEXT           "VJR200, Version 2.0.1 (32bit)",IDC_STATIC,47,12,91,8
 #endif
-    LTEXT           "Copyright 2017,2025  FIND",IDC_STATIC,53,28,79,8
-    LTEXT           "VJR-200Ç…ÇÕà»â∫ÇÃÉ\ÉtÉgÉEÉFÉAÇégÇÌÇπÇƒí∏Ç´Ç‹ÇµÇΩÅB",IDC_STATIC,7,43,172,16
+    LTEXT           "Copyright 2017,2026  FIND",IDC_STATIC,53,28,79,8
+    LTEXT           "VJR-200„Å´„ÅØ‰ª•‰∏ã„ÅÆ„ÇΩ„Éï„Éà„Ç¶„Çß„Ç¢„Çí‰Ωø„Çè„Åõ„Å¶È†Ç„Åç„Åæ„Åó„Åü„ÄÇ",IDC_STATIC,7,43,172,16
     LTEXT           "X88000 (https://quagma.sakura.ne.jp/manuke/x88000.html)\r\nManuke Station",IDC_STATIC,7,62,172,16
     LTEXT           "MAME (http://www.mame.net/) copyright-holders:Nicola Salmoria, Aaron Giles",IDC_STATIC,7,101,172,21
     LTEXT           "cereal (https://uscilab.github.io/cereal/) copyright-holders:Randolph Voorhies, Shane Grant",IDC_STATIC,7,125,172,28
-    LTEXT           "BSD3èçÄÉâÉCÉZÉìÉX",IDC_STATIC,7,89,119,8
-    LTEXT           "ZLibÉâÉCÉZÉìÉX",IDC_STATIC,7,152,39,8
+    LTEXT           "BSD3Êù°È†Ö„É©„Ç§„Çª„É≥„Çπ",IDC_STATIC,7,89,119,8
+    LTEXT           "ZLib„É©„Ç§„Çª„É≥„Çπ",IDC_STATIC,7,152,39,8
     LTEXT           "TinyXML-2\r\n(https://github.com/leethomason/tinyxml2)\r\ncopyright-holder: Lee Thomason",IDC_STATIC,7,162,172,29
 END

@@ -65,7 +65,6 @@ bool Mn1544::Init()
 
     fontData[FONTSIZE] = 0; // baud rate
 
-#ifndef _ANDROID
     // グラフキーボード用ビットマップデータ作成
 	int c = 0;
 	for (int i = 0; i < 4; ++i) {
@@ -83,7 +82,6 @@ bool Mn1544::Init()
 			}
 		}
 	}
-#endif
     return true;
 }
 
@@ -178,12 +176,7 @@ uint8_t Mn1544::KeyIn(int w, int l)
         mode = InputType::ANK;
         sys.pCpu->nmi();
     } else {
-#ifndef _ANDROID
         c = ConvertKeyCode((int)w);
-#else
-        c = (int)w;
-        lastKeyCode = c;
-#endif
         if (c != 0) {
 			SendKeycodeLater(c);
         }
@@ -191,18 +184,6 @@ uint8_t Mn1544::KeyIn(int w, int l)
 
     return c;
 }
-
-#ifdef _ANDROID
-////////////////////////////////////////////////////////////////////////////////////////////////////
-//
-// キー入力処理 Android のみ
-//
-////////////////////////////////////////////////////////////////////////////////////////////////////
-void Mn1544::KeyUp()
-{
-    lastKeyCode = 0;
-}
-#endif
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -343,9 +324,6 @@ void Mn1544::ScanKeyAndPad()
     scanBuff[0] = KeyScan();
     uint8_t j1 = 0xff, j2 = 0xff;
 
-#ifdef _ANDROID
-    j1 = g_joystick1;
-#else
     JOYINFOEX jInfo;
 	jInfo.dwSize = sizeof(JOYINFOEX);
 	jInfo.dwFlags = JOY_RETURNALL;
@@ -389,7 +367,6 @@ void Mn1544::ScanKeyAndPad()
 		}
 	}
 
-#endif
     if (g_bForcedJoystick)
         scanBuff[1] = 0xff;
     else
@@ -403,37 +380,41 @@ void Mn1544::ScanKeyAndPad()
 // 自動入力処理（タイマー的処理）
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-void Mn1544::TickCounter(int cycles)
+void Mn1544::TickCounter()
 {
     if (bAutoTyping) {
-        double tickTime = (double)cycles / (CLOCK * g_cpuScale * 0.01);
+        if (tickCpuScale != g_cpuScale) {
+            tickCpuScale = g_cpuScale;
+            int scale = (g_cpuScale > 0) ? g_cpuScale : 100;
+            tickTime = 1.0 / ((double)CLOCK * scale * 0.01);
+        }
         dCounter += tickTime;
         if (dCounter > interval) {
-            uint8_t keyin = typeWord[typeCount++];
             if (bQuickType) {
-                if (keyin == 0x0a)
-                    keyin = typeWord[typeCount++];
+                while (typeCount < wordLen && typeCount < static_cast<int>(typeWord.size()) && typeWord[typeCount] == 0x0a) {
+                    ++typeCount;
+                }
             }
-            if (typeCount > wordLen) { // 自動入力終了
-                if (bQuickType) {
-                    delete[] typeWord;
-                    typeWord = nullptr;
+            if (typeCount >= wordLen || typeCount >= static_cast<int>(typeWord.size())) { // 自動入力終了
+                if (bQuickType && preCpuScale > 0 && preCpuScale <= CPU_SPEED_MAX) {
                     g_cpuScale = preCpuScale;
                 }
                 bAutoTyping = false;
                 bQuickType = false;
                 typeCount = 0;
-                typeWord = nullptr;
+                wordLen = 0;
+                dCounter = 0.0;
+                typeWord.clear();
                 return;
             }
+            uint8_t keyin = typeWord[typeCount++];
 			SendKeycodeLater(keyin);
-            dCounter = 0;
+            dCounter = 0.0;
         }
     }
 
 	if (irqCounter != 0) {
-		irqCounter -= cycles;
-		if (irqCounter <= 0) {
+		if (--irqCounter <= 0) {
 			sys.pMn1271->IOWrite(1, keycode);
 			sys.pMn1271->AssertIrq((int)(IrqType::KON));
 
@@ -451,7 +432,6 @@ void Mn1544::TickCounter(int cycles)
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Mn1544::StartQuickType(TCHAR* filename)
 {
-#ifndef _ANDROID
     HANDLE hFile;
 	DWORD dwNumberOfReadBytes;
 
@@ -468,35 +448,37 @@ void Mn1544::StartQuickType(TCHAR* filename)
 		return;
 	}
 
-	wordLen = GetFileSize(hFile, NULL);
-	if (wordLen > 65536) {
+	DWORD fileSize = GetFileSize(hFile, NULL);
+	if (fileSize == INVALID_FILE_SIZE || fileSize == 0 || fileSize > MAX_TYPEWORD_SIZE) {
 		CloseHandle(hFile);
 		MessageBeep(MB_ICONEXCLAMATION);
 		return;
 	}
 
-	preCpuScale = g_cpuScale;
-	g_cpuScale = CPU_SPEED_MAX;
-	if (typeWord != nullptr)
-		delete[] typeWord;
-	typeWord = new uint8_t[wordLen];
-
+	std::vector<uint8_t> buf(fileSize);
 	if (!ReadFile(hFile,
-		typeWord,
-		wordLen / sizeof(typeWord[0]),
+		buf.data(),
+		fileSize,
 		&dwNumberOfReadBytes,
-		NULL)) {
+		NULL) || dwNumberOfReadBytes == 0) {
 		CloseHandle(hFile);
 		MessageBeep(MB_ICONEXCLAMATION);
 		return;
-	};
+	}
 	CloseHandle(hFile);
 
+	buf.resize(dwNumberOfReadBytes);
+	if (!bQuickType) {
+		preCpuScale = g_cpuScale;
+	}
+	g_cpuScale = CPU_SPEED_MAX;
+	typeWord = std::move(buf);
+	wordLen = static_cast<int>(typeWord.size());
 	interval = g_quickTypeS * 0.001;
+	dCounter = 0.0;
 	typeCount = 0;
 	bAutoTyping = true;
 	bQuickType = true;
-#endif
 }
 
 
@@ -507,11 +489,15 @@ void Mn1544::StartQuickType(TCHAR* filename)
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Mn1544::StopQuickType()
 {
-    g_cpuScale = preCpuScale;
+    if (bQuickType && preCpuScale > 0 && preCpuScale <= CPU_SPEED_MAX) {
+        g_cpuScale = preCpuScale;
+    }
     bQuickType = false;
     bAutoTyping = false;
-    delete[] typeWord;
-    typeWord = nullptr;
+    typeCount = 0;
+    wordLen = 0;
+    dCounter = 0.0;
+    typeWord.clear();
 }
 
 
@@ -522,12 +508,29 @@ void Mn1544::StopQuickType()
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Mn1544::AutoType(const char w[])
 {
-    typeWord = (uint8_t*)w;
+    if (bQuickType) {
+        StopQuickType();
+    }
+    if (w == nullptr) {
+        typeWord.clear();
+        typeCount = 0;
+        wordLen = 0;
+        dCounter = 0.0;
+        bQuickType = false;
+        bAutoTyping = false;
+        return;
+    }
+    size_t len = strlen(w);
+    if (len > MAX_TYPEWORD_SIZE) {
+        len = MAX_TYPEWORD_SIZE;
+    }
+    typeWord.assign(reinterpret_cast<const uint8_t*>(w), reinterpret_cast<const uint8_t*>(w) + len);
     typeCount = 0;
-    wordLen = (int)strlen(w);
+    wordLen = static_cast<int>(len);
+    dCounter = 0.0;
     interval = 0.005;
     bQuickType = false;
-    bAutoTyping = true;
+    bAutoTyping = (len > 0);
 }
 
 
@@ -538,7 +541,6 @@ void Mn1544::AutoType(const char w[])
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 uint8_t Mn1544::KeyScan()
 {
-#ifndef _ANDROID
     uint8_t code[256];
 	uint8_t c = 0;
 	int w = 0;
@@ -573,16 +575,6 @@ uint8_t Mn1544::KeyScan()
 	c = ConvertKeyCode(w);
 
 	return c;
-#else
-    int c = 0;
-
-    if (keyArray.size() != 0) {
-        KeyArray::KeySet set;
-        keyArray.getKeySet(&set);
-        c = set.charCode;
-    }
-    return (uint8_t)c;
-#endif
 }
 
 
@@ -591,7 +583,6 @@ uint8_t Mn1544::KeyScan()
 // WindowsのキーコードをJRのキャラに変換
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-#ifndef _ANDROID
 uint8_t Mn1544::ConvertKeyCode(int w)
 {
 	uint8_t c = 0;
@@ -1178,5 +1169,3 @@ uint8_t Mn1544::ConvertKeyCode(int w)
 	}
 	return c;
 }
-
-#endif

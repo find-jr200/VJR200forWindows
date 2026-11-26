@@ -1,4 +1,4 @@
-﻿// license:BSD-3-Clause
+// license:BSD-3-Clause
 // copyright-holders:FIND
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
@@ -18,6 +18,7 @@ CEREAL_CLASS_VERSION(Jr2Format, CEREAL_VER);
 
 Jr2Format::Jr2Format() : pointer(this)
 {
+	fileName[0] = _T('\0');
 	majVer = 1;
 	minVer = 0;
 }
@@ -25,8 +26,11 @@ Jr2Format::Jr2Format() : pointer(this)
 
 Jr2Format::~Jr2Format()
 {
-	if (fp != nullptr)
+	if (fp != nullptr) {
+		FlushWriteBuffer();
 		fclose(fp);
+		fp = nullptr;
+	}
 
 }
 
@@ -37,11 +41,12 @@ Jr2Format::~Jr2Format()
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 bool Jr2Format::Init(const TCHAR * fn)
 {
-	_tcsncpy(fileName, fn, MAX_PATH);
+	writeBufferPos = 0;
+	_tcsncpy(fileName, fn, MAX_PATH - 1);
+	fileName[MAX_PATH - 1] = _T('\0');
 
 	struct _stat buf;
 	int st = _tstat(fileName, &buf);
-	fileSize = buf.st_size;
 
 	if (st != 0) {
 		fp = _tfopen(fileName, _T("wb"));
@@ -50,6 +55,10 @@ bool Jr2Format::Init(const TCHAR * fn)
 		fwrite(HEADER, sizeof(uint8_t), sizeof(HEADER) / sizeof(uint8_t), fp);
 		fclose(fp);
 		fp = nullptr;
+		fileSize = DATA_BLOCK;
+	}
+	else {
+		fileSize = (buf.st_size >= 0) ? (uint32_t)buf.st_size : 0;
 	}
 
 	return true;
@@ -77,17 +86,43 @@ const TCHAR* Jr2Format::GetFileName()
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
+// ライトバッファをファイルへ書き出す
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////
+void Jr2Format::FlushWriteBuffer()
+{
+	if (writeBufferPos == 0) return;
+
+	if (fp != nullptr && !bReadOnly) {
+		fwrite(writeBuffer, sizeof(uint8_t), writeBufferPos, fp);
+		long pos = ftell(fp);
+		if (pos >= 0) {
+			fileSize = static_cast<uint32_t>(pos);
+			if (pointer.bytePointer > fileSize) {
+				pointer.bytePointer = fileSize;
+			}
+		}
+	}
+	writeBufferPos = 0;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+//
 // 1バイト書き込み
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Jr2Format::WriteByte(uint8_t b)
 {
+	if (fp == nullptr || bReadOnly) return;
+
 	bWriting = true;
-	if (fp != nullptr) {
-		fwrite(&b, sizeof(uint8_t), sizeof(uint8_t), fp);
-		pointer.bytePointer = ftell(fp);
-		pointer.bitPointer = 7;
-		fileSize = pointer.bytePointer;
+	writeBuffer[writeBufferPos++] = b;
+	++fileSize;
+	pointer.bytePointer = fileSize;
+	pointer.bitPointer = 7;
+
+	if (writeBufferPos >= WRITE_BUFFER_SIZE) {
+		FlushWriteBuffer();
 	}
 }
 
@@ -107,12 +142,11 @@ uint8_t Jr2Format::GetLoadData()
 // CPUの消費クロック分カウンタを進める
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-void Jr2Format::TickCounter(int c)
+void Jr2Format::TickCounter()
 {
 	if (!bCountStart) return;
 
-	counter += c;
-	if (counter >= DATA_CYCLE) {
+	if (++counter >= DATA_CYCLE) {
 		counter -= DATA_CYCLE;
 		pointer.Next();
 	}
@@ -170,10 +204,14 @@ void Jr2Format::Next()
 		bOpened = true;
 	}
 	if (fp == nullptr) {
-#ifndef _ANDROID
 		MessageBox(g_hMainWnd, g_strTable[(int)Msg::Failed_to_open_the_file], g_strTable[(int)Msg::Error], MB_OK | MB_ICONERROR);
-#endif
 		return;
+	}
+	if (writeBufferPos > 0) {
+		FlushWriteBuffer();
+		if (fp != nullptr) {
+			fflush(fp);
+		}
 	}
 	struct _stat buf;
 	_tstat(fileName, &buf);
@@ -278,10 +316,14 @@ void Jr2Format::Prev()
 		bOpened = true;
 	}
 	if (fp == nullptr) {
-#ifndef _ANDROID
 		MessageBox(g_hMainWnd, g_strTable[(int)Msg::Failed_to_open_the_file], g_strTable[(int)Msg::Error], MB_OK | MB_ICONERROR);
-#endif
 		return;
+	}
+	if (writeBufferPos > 0) {
+		FlushWriteBuffer();
+		if (fp != nullptr) {
+			fflush(fp);
+		}
 	}
 	struct _stat buf;
 	_tstat(fileName, &buf);
@@ -375,17 +417,23 @@ void Jr2Format::Rew()
 void Jr2Format::remoteOn()
 {
 	if (fp == nullptr) {
-        if (bReadOnly)
-            fp = _tfopen(fileName, _T("rb"));
-        else
-            fp = _tfopen(fileName, _T("a+b"));
-    }
+		writeBufferPos = 0;
+		if (bReadOnly)
+			fp = _tfopen(fileName, _T("rb"));
+		else
+			fp = _tfopen(fileName, _T("a+b"));
 
-	if (fp == nullptr) {
-#ifndef _ANDROID
-		MessageBox(g_hMainWnd, g_strTable[(int)Msg::Failed_to_open_the_file], g_strTable[(int)Msg::Error], MB_OK | MB_ICONERROR);
-#endif
-		return;
+		if (fp == nullptr) {
+			MessageBox(g_hMainWnd, g_strTable[(int)Msg::Failed_to_open_the_file], g_strTable[(int)Msg::Error], MB_OK | MB_ICONERROR);
+			return;
+		}
+
+		if (fseek(fp, 0, SEEK_END) == 0) {
+			long pos = ftell(fp);
+			if (pos >= 0) {
+				fileSize = static_cast<uint32_t>(pos);
+			}
+		}
 	}
 }
 
@@ -397,15 +445,24 @@ void Jr2Format::remoteOn()
 void Jr2Format::remoteOff()
 {
 	if (fp != nullptr) {
-		if (bWriting && g_bCmtAddBlank) {
-			uint8_t b = 0;
-			for (int i = 0; i < BLANK_LENGTH; ++i)
-				fwrite(&b, sizeof(uint8_t), sizeof(uint8_t), fp);
-			bWriting = false;
+		if (bWriting && g_bCmtAddBlank && !bReadOnly) {
+			size_t remaining = BLANK_LENGTH;
+			while (remaining > 0) {
+				size_t space = WRITE_BUFFER_SIZE - writeBufferPos;
+				size_t chunk = (remaining < space) ? remaining : space;
+				memset(writeBuffer + writeBufferPos, 0, chunk);
+				writeBufferPos += chunk;
+				remaining -= chunk;
+				if (writeBufferPos >= WRITE_BUFFER_SIZE) {
+					FlushWriteBuffer();
+				}
+			}
 		}
+		FlushWriteBuffer();
 		fclose(fp);
 		fp = nullptr;
 	}
+	bWriting = false;
 	bCountStart = false;
 }
 
@@ -417,5 +474,77 @@ void Jr2Format::remoteOff()
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Jr2Format::SetReadOnly(bool b)
 {
+	if (b && writeBufferPos > 0) {
+		FlushWriteBuffer();
+	}
 	bReadOnly = b;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// テープ状態不一致スキップ時の進行中状態リセット
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////
+void Jr2Format::ResetActiveState()
+{
+	if (fp != nullptr) {
+		FlushWriteBuffer();
+		fclose(fp);
+		fp = nullptr;
+	}
+	else {
+		writeBufferPos = 0;
+	}
+	bCountStart = false;
+	bWriting = false;
+	counter = 0;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// ステートロード後のファイル状態再同期
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////
+void Jr2Format::SyncFileAfterLoad(bool bShouldOpen)
+{
+	if (fp != nullptr) {
+		FlushWriteBuffer();
+		fclose(fp);
+		fp = nullptr;
+	}
+	else {
+		writeBufferPos = 0;
+	}
+
+	struct _stat buf;
+	if (_tcslen(fileName) != 0 && _tstat(fileName, &buf) == 0 && buf.st_size >= 0) {
+		fileSize = (uint32_t)buf.st_size;
+	}
+	else {
+		fileSize = 0;
+	}
+
+	if (counter < 0 || counter >= DATA_CYCLE) {
+		counter = 0;
+	}
+	if (pointer.bytePointer < (uint32_t)DATA_BLOCK) {
+		pointer.bytePointer = DATA_BLOCK;
+	}
+	else if (fileSize >= (uint32_t)DATA_BLOCK && pointer.bytePointer > fileSize) {
+		pointer.bytePointer = fileSize;
+	}
+	if (pointer.bitPointer < 0 || pointer.bitPointer > 8) {
+		pointer.bitPointer = 8;
+	}
+
+	if ((bShouldOpen || bCountStart || bWriting) && _tcslen(fileName) != 0) {
+		fp = _tfopen(fileName, bReadOnly ? _T("rb") : _T("a+b"));
+		if (fp != nullptr) {
+			fseek(fp, (long)pointer.bytePointer, SEEK_SET);
+		}
+		else {
+			bCountStart = false;
+			bWriting = false;
+		}
+	}
 }

@@ -8,9 +8,7 @@
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 #include "stdafx.h"
 #define NOMINMAX
-#ifndef _ANDROID
 #include "Commdlg.h"
-#endif
 #include "JRSystem.h"
 #include "Crtc.h"
 #include "VJR200.h"
@@ -19,7 +17,6 @@ extern JRSystem sys;
 
 CEREAL_CLASS_VERSION(Crtc, CEREAL_VER);
 
-#ifndef _ANDROID
 const wchar_t Crtc::msc_fontName[] = L"Verdana";
 const FLOAT Crtc::msc_fontSize = 12.f;
 
@@ -32,18 +29,6 @@ const uint32_t Crtc::JrColor[8] = {	//ARGB
 	0xff00ffff, // cyan
 	0xffffff00, // yellow
 	0xffffffff }; // white
-#else
-const uint32_t Crtc::JrColor[8] = {// Android
-        0xff000000, // black
-        0xffff0000, // blue
-        0xff0000ff, // red
-        0xffff00ff, // magenta
-        0xff00ff00, // green
-        0xffffff00, // cyan
-        0xff00ffff, // yellow
-        0xffffffff // white
-};
-#endif
 
 
 Crtc::Crtc()
@@ -51,15 +36,12 @@ Crtc::Crtc()
 
 Crtc::~Crtc()
 {
-#ifndef _ANDROID
     if (pixelData != nullptr) delete[] pixelData;
 	DiscardDeviceResources();
 	SafeRelease(&pTextFormatR);
 	SafeRelease(&pTextFormatL);
-#endif
 }
 
-#ifndef _ANDROID
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
 // デバイス独立リソース生成
@@ -111,7 +93,6 @@ HRESULT Crtc::CreateDeviceIndependentResources()
 	}
 	return hr;
 }
-#endif
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -121,13 +102,11 @@ HRESULT Crtc::CreateDeviceIndependentResources()
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 bool Crtc::Init()
 {
-#ifndef _ANDROID
     // Direct2D初期化
 	HRESULT hr;
 	hr = CreateDeviceIndependentResources();
 	if (FAILED(hr))
 		return false;
-#endif
     pixelData = new uint32_t[BITMAP_H * BITMAP_W];
     if (pixelData == nullptr)
         return false;
@@ -143,6 +122,7 @@ bool Crtc::Init()
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 uint8_t Crtc::Read(int r)
 {
+    UpdateGetVal();
     return getVal;
 }
 
@@ -157,7 +137,6 @@ void Crtc::Write(int r, uint8_t b)
     borderColor =  7 & b;
 }
 
-#ifndef _ANDROID
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
 // Direct2Dデバイス作成
@@ -272,7 +251,6 @@ void Crtc::DiscardDeviceResources()
 	SafeRelease(&pBitmap);
 	SafeRelease(&pHwndRT);
 }
-#endif
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
@@ -281,13 +259,10 @@ void Crtc::DiscardDeviceResources()
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Crtc::Resize(bool bParamFullScreen)
 {
-#ifndef _ANDROID
     DiscardDeviceResources();
-#endif
     bFullScreen = bParamFullScreen;
 }
 
-#ifndef _ANDROID
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
 // Direct2D描画
@@ -678,29 +653,23 @@ HRESULT Crtc::ConvertToD2DBitmap(
 	return hr;
 }
 
-#else // Android
-void Crtc::OnRender(uint32_t*  s)
-{
-    pixelData = s;
-    SetPixelData();
-}
-#endif
-
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
 // 読み出し値設定
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-void Crtc::TickCounter(int cycles)
+void Crtc::UpdateGetVal()
 {
-    g_vcyncCounter += cycles;
-    int offset = (int)(2 * g_vcyncCounter / 3.f);
+    if (sys.pAddress != nullptr) {
+        unsigned int offset = (2u * (unsigned int)g_vcyncCounter / 3u) % 768u;
+        getVal = sys.pAddress->ReadByteForDebug(AVRAM + offset);
+    }
+}
 
-	while(offset >= 768)
-		offset -= 768;
-	
-	getVal = sys.pAddress->ReadByte(AVRAM + offset);
+void Crtc::TickCounter()
+{
+    ++g_vcyncCounter;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

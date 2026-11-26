@@ -3,13 +3,16 @@
 #ifndef __MN1544_H__
 #define __MN1544_H__
 #include <cstdint>
+#include <vector>
+#include <stdexcept>
+#include <cereal/cereal.hpp>
+#include "VJR200.h"
 
 enum class InputType {ANK, KANA, GRAPH};
 
 class Mn1544
 {
 public:
-#ifndef _ANDROID
 	static const int JPKEY_AT = 0xc0; // VK_OEM_3
 	static const int JPKEY_MINUS = 0xbd; // VK_OEM_MINUS
 	static const int JPKEY_YEN = 0xdc; // VK_OEM_5
@@ -22,40 +25,32 @@ public:
 	static const int JPKEY_PERIOD = 0xbe; // VK_OEM_PERIOD
 	static const int JPKEY_SLASH = 0xbf; // VK_OEM_2
 	static const int JPKEY_UNDERBAR = 0xe2; // VK_OEM_102
-#endif
 
     static const int FONTSIZE = 2048;
     static const int IRQ_WAIT_TIME = 100;
+    static const uint32_t MAX_TYPEWORD_SIZE = 65536;
 
     Mn1544();
     ~Mn1544();
     void SetKeyTest(uint8_t reg);
     bool Init();
-    void TickCounter(int cycles);
+    void TickCounter();
     void StartQuickType(TCHAR* data);
     void StopQuickType();
     uint8_t KeyIn(int w, int l);
     uint8_t KeyScan();
     void AutoType(const char w[]);
-    uint8_t fontData[FONTSIZE + 1];
+    uint8_t fontData[FONTSIZE + 1] = {};
     bool IsQuickType() { return bQuickType; };
     template <class Archive>
-    void serialize(Archive & ar, std::uint32_t const version);
+    void save(Archive & ar, std::uint32_t const version) const;
+    template <class Archive>
+    void load(Archive & ar, std::uint32_t const version);
 
-#ifndef _ANDROID
 	uint8_t ConvertKeyCode(int w);
-#endif
-
-#ifdef _ANDROID
-    void KeyUp();
-#endif
 
 protected:
-#ifndef _ANDROID
 #define CHAR_BYTE 3
-#else
-#define CHAR_BYTE 3
-#endif
     static const char* rStr1;
     static const char kanaTbl1[5][2 * CHAR_BYTE];
     static const char* rStr2;
@@ -68,7 +63,7 @@ protected:
     void ClearRomajiKeys();
     void SendKeycodeLater(int code);
 
-    uint8_t scanBuff[3];
+    uint8_t scanBuff[3] = {};
     int pointer = 0;
     bool joystick1 = false;
     bool joystick2 = false;
@@ -86,47 +81,106 @@ protected:
     uint8_t prepreKack = 0;
 
     char keys[4] = {};
-    char errStr[4];
+    char errStr[4] = {};
     int curKeysPos = 0;
 
     bool bAutoTyping = false;
-    double dCounter = 0, interval;
-    uint8_t* typeWord = nullptr;
-    int wordLen, typeCount;
-    int preCpuScale;
+    double dCounter = 0.0, interval = 0.0;
+    std::vector<uint8_t> typeWord;
+    int wordLen = 0, typeCount = 0;
+    int preCpuScale = 100;
+    int tickCpuScale = 0;
+    double tickTime = 0.0;
     bool bQuickType = false;
     int irqCounter = 0;
     int keycode = 0;
-
-    // Androidでのみ使用
-    int lastKeyCode;
 };
 
 template<class Archive>
-inline void Mn1544::serialize(Archive & ar, std::uint32_t const version)
+inline void Mn1544::save(Archive & ar, std::uint32_t const version) const
 {
-    if (version >= 3) {
-        ar(cereal::binary_data(scanBuff, sizeof(uint8_t) * 3));
-        ar(pointer, joystick1, joystick2, mode, bInitialized, bScaned, bScanning, bKtested, bBreakOn, bKeyRepeat);
-        ar(preKtest, preKack, prepreKtest, prepreKack);
-        ar(cereal::binary_data(keys, sizeof(char) * 4));
-        ar(cereal::binary_data(errStr, sizeof(char) * 4));
-        ar(curKeysPos);
-        ar(bAutoTyping, dCounter, interval, wordLen, typeCount, preCpuScale, bQuickType);
-        ar(irqCounter, keycode);
-        // Androidでのみ使用
-        ar(lastKeyCode);
+    ar(cereal::binary_data(&scanBuff[0], sizeof(uint8_t) * 3));
+    ar(pointer, joystick1, joystick2, mode, bInitialized, bScaned, bScanning, bKtested, bBreakOn, bKeyRepeat);
+    ar(preKtest, preKack, prepreKtest, prepreKack);
+    ar(cereal::binary_data(&keys[0], sizeof(char) * 4));
+    ar(cereal::binary_data(&errStr[0], sizeof(char) * 4));
+    ar(curKeysPos);
+    ar(bAutoTyping, dCounter, interval, wordLen, typeCount, preCpuScale, bQuickType);
+    ar(irqCounter, keycode);
+
+    uint32_t typeWordSize = static_cast<uint32_t>(typeWord.size());
+    ar(typeWordSize);
+    if (typeWordSize > 0) {
+        ar(cereal::binary_data(typeWord.data(), sizeof(uint8_t) * typeWordSize));
+    }
+}
+
+template<class Archive>
+inline void Mn1544::load(Archive & ar, std::uint32_t const version)
+{
+    ar(cereal::binary_data(&scanBuff[0], sizeof(uint8_t) * 3));
+    ar(pointer, joystick1, joystick2, mode, bInitialized, bScaned, bScanning, bKtested, bBreakOn, bKeyRepeat);
+    ar(preKtest, preKack, prepreKtest, prepreKack);
+    ar(cereal::binary_data(&keys[0], sizeof(char) * 4));
+    ar(cereal::binary_data(&errStr[0], sizeof(char) * 4));
+    ar(curKeysPos);
+    ar(bAutoTyping, dCounter, interval, wordLen, typeCount, preCpuScale, bQuickType);
+    ar(irqCounter, keycode);
+
+    uint32_t typeWordSize = 0;
+    ar(typeWordSize);
+    if (typeWordSize > MAX_TYPEWORD_SIZE) {
+        throw std::runtime_error("Invalid Mn1544 typeWordSize");
+    }
+    typeWord.resize(typeWordSize);
+    if (typeWordSize > 0) {
+        ar(cereal::binary_data(typeWord.data(), sizeof(uint8_t) * typeWordSize));
+    }
+
+    tickCpuScale = 0;
+    tickTime = 0.0;
+
+    if (preCpuScale <= 0 || preCpuScale > CPU_SPEED_MAX) {
+        preCpuScale = (g_cpuScale > 0 && g_cpuScale <= CPU_SPEED_MAX) ? g_cpuScale : 100;
+    }
+
+    keys[3] = '\0';
+    errStr[3] = '\0';
+    if (curKeysPos < 0 || curKeysPos > 2) {
+        curKeysPos = 0;
+    }
+    if (!bInitialized) {
+        if (pointer < 0 || pointer > FONTSIZE) {
+            pointer = 0;
+        }
     }
     else {
-        ar(cereal::binary_data(scanBuff, sizeof(uint8_t) * 3));
-        ar(pointer, joystick1, joystick2, mode, bInitialized, bScaned, bScanning, bKtested, bBreakOn, bKeyRepeat);
-        ar(preKtest, preKack, prepreKtest, prepreKack);
-        ar(cereal::binary_data(keys, sizeof(char) * 4));
-        ar(cereal::binary_data(errStr, sizeof(char) * 4));
-        ar(curKeysPos);
-        ar(bAutoTyping, dCounter, interval, wordLen, typeCount, preCpuScale, bQuickType);
-        // Androidでのみ使用
-        ar(lastKeyCode);
+        if (pointer < 0 || pointer > 2) {
+            pointer = 0;
+            bScanning = false;
+        }
+    }
+
+    if (!bAutoTyping) {
+        bQuickType = false;
+        wordLen = 0;
+        typeCount = 0;
+        dCounter = 0.0;
+        typeWord.clear();
+    }
+    else if (typeWord.empty() || wordLen <= 0 || typeCount < 0) {
+        if (bQuickType) {
+            g_cpuScale = preCpuScale;
+        }
+        bAutoTyping = false;
+        bQuickType = false;
+        wordLen = 0;
+        typeCount = 0;
+        dCounter = 0.0;
+        typeWord.clear();
+    }
+    else if (wordLen > static_cast<int>(typeWord.size())) {
+        wordLen = static_cast<int>(typeWord.size());
     }
 }
 #endif

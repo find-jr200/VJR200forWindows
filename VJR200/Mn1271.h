@@ -1,25 +1,15 @@
-﻿// license:BSD-3-Clause
+// license:BSD-3-Clause
 // copyright-holders:FIND
 #ifndef __MN1271_H__
 #define __MN1271_H__
-#ifndef _ANDROID
 #include <MMSystem.h>
 #include <dsound.h>
-#else
-#include <SLES/OpenSLES.h>
-#include <SLES/OpenSLES_Android.h>
-#endif
 #include <cstdint>
 #include <vector>
 #include <cereal/cereal.hpp>
 #include "VJR200.h"
 
 using namespace std;
-
-#ifdef _ANDROID
-#define SAMPLE_NUM 735
-#define CH_NUM 3
-#endif
 
 enum class Reg3 { KACK = 1, KTEST = 2, KSTROBE = 4, INIT = 8, BUSY = 16, PSEL = 32, KEYSOUND = 64, KSTAT = 128 };
 enum class Reg9 { KON = 16, SYSINT = 32, USERINT = 64 };
@@ -40,7 +30,7 @@ public:
 	Mn1271();
 	~Mn1271();
 	bool Init(void);
-	void TickTimerCounter(int cycles);
+	void TickTimerCounter();
 	uint8_t IORead(uint8_t reg);
 	uint8_t Read(uint8_t reg);
 	uint8_t ReadForDebug(uint8_t r);
@@ -49,22 +39,18 @@ public:
 	void AssertIrq(int type);
 	vector<uint8_t>* saveData = nullptr;
 
-#ifndef _ANDROID
-	void SoundDataCopy(int ch, UINT n);
+	void UpdateSoundBufferMs(int bufferMs);
 	void CheckStatus();
 	void SetVolume(int vol);
 	void SetPan(int ch, int vol);
-#else
-	SLresult SetVolume();
-	SLresult SetPan();
-#endif
-	void SetSoundData(int ch);
+	void FlushSoundBuffer(bool bEndOfFrame = false);
 	void SoundOn();
 	void SoundOff();
 	bool GetRemoteStatus();
 	bool GetReadStatus();
 	bool GetWriteStatus();
 	bool IsCheatLoading();
+	void SyncIrqLine();
 
 	bool debugTcaEnable = true;
 	bool debugTcbEnable = true;
@@ -80,8 +66,14 @@ public:
 
 protected:
 	static const int SAMPLING_FREQUENCY = 44100;
+	static const int SOUND_AMPLITUDE = 7000;
+	static const int MIN_SOUND_HALF_CYCLES = 44; // 約15kHz上限（スピーカー保護・エイリアシング防止）
+	static const unsigned int RING_BUF_SAMPLES = 16384;
+	static const unsigned int BATCH_BUF_SIZE = 256;
+	static const unsigned int SOUND_POLL_INTERVAL_MS = 8;
+	static const unsigned int SOUND_STOP_TIMEOUT_MS = 2000;
+	static const int MAX_CONSECUTIVE_AUDIO_ERRORS = 20;
 	void SetIrqFlag();
-	int GetPrescale(int i);
 
 	void Reg3_write(uint8_t val);
 	void Reg5_write(uint8_t val);
@@ -100,39 +92,32 @@ protected:
 	void SetIrqMask2(int bit, int value);
 	void Reg7_read();
 
-#ifdef _ANDROID
-	SLObjectItf engineObject = NULL;
-	SLEngineItf engineEngine = NULL;
-	SLObjectItf outputMixObject = NULL;
-	SLObjectItf bqPlayerObject[CH_NUM] = { NULL, NULL, NULL };
-	SLPlayItf bqPlayerPlay[CH_NUM] = { NULL, NULL, NULL };
-	SLAndroidSimpleBufferQueueItf bqPlayerBufferQueue[CH_NUM] = { NULL, NULL, NULL };
-	SLVolumeItf bqPlayerVolume[CH_NUM] = { NULL, NULL, NULL };
-	short buffer[CH_NUM][SOUNDBUFFER_BLOCK_NUM][SAMPLE_NUM];
-	int curBuffer[CH_NUM] = { NULL, NULL, NULL };
-
-	void CopyLocalBuffer(short* buffer, int ch);
-	static void bqPlayerCallback0(SLAndroidSimpleBufferQueueItf bq, void *context);
-	static void bqPlayerCallback1(SLAndroidSimpleBufferQueueItf bq, void *context);
-	static void bqPlayerCallback2(SLAndroidSimpleBufferQueueItf bq, void *context);
-
-#else
 	LPDIRECTSOUND8		pDS = nullptr;
-	LPDIRECTSOUNDBUFFER	pPrimary = nullptr;
-	LPDIRECTSOUNDBUFFER	pSecondary[3];
-	LPDIRECTSOUNDNOTIFY8 pNotify[3];
+	LPDIRECTSOUNDBUFFER	pSecondary = nullptr;
 
-	BOOL CreatePrimaryBuffer(void);
-	BOOL CreateSoundBuffer(LPDIRECTSOUNDBUFFER *dsb);
-	HANDLE bufWriteEvent[3];
-#endif
+	bool InitDirectSound();
+	bool CreateSoundBuffer();
+	void ShutdownAudio();
+	void ClearDirectSoundBufferLocked();
+	void HandleAudioErrorLocked();
+	void PollSoundOutput();
+	void PollSoundOutputLocked();
+	static unsigned __stdcall SoundThreadProc(void* p);
 
-	int16_t GetWave(int ch);
-	double SquareWave(int f, double t);
-	void PlaySound(int ch);
-	void StopSound(int ch);
-	void SetFrequency(int ch, int f);
-	void WriteLocalBuffer(int ch);
+	CRITICAL_SECTION csRing = {};
+	CRITICAL_SECTION csDS = {};
+	bool bCsInitialized = false;
+	HANDLE hSoundThread = NULL;
+	HANDLE hStopEvent = NULL;
+	volatile LONG bAudioRunning = 0;
+	bool bAudioAvailable = false;
+	bool bAudioFaulted = false;
+	bool bSoundPlaying = false;
+	int consecutiveErrors = 0;
+
+	void ResetSoundBuffers();
+	unsigned int GetTargetBufferedLocked() const;
+	void UpdateSoundAudible();
 
 	uint8_t reg[32] = {};
 	uint8_t reg17WriteBuf = 0, reg1aWriteBuf = 0;
@@ -147,17 +132,38 @@ protected:
 	unsigned int tcfHSetVal = 0;
 	unsigned int tcfLSetVal = 0;
 
-	int tcaCountEnable, tcbCountEnable, tccCountEnable, tcdCountEnable, tceCountEnable, tcfCountEnable;
-	int tcaCycleCount, tcbCycleCount, tccCycleCount, tcdCycleCount, tceCycleCount, tcfCycleCount;
-	int dsBufferSize;
+	int tcaCountEnable = 0, tcbCountEnable = 0, tccCountEnable = 0, tcdCountEnable = 0, tceCountEnable = 0, tcfCountEnable = 0;
+	int tcaCycleCount = 0, tcbCycleCount = 0, tccCycleCount = 0, tcdCycleCount = 0, tceCycleCount = 0, tcfCycleCount = 0;
+	bool bReg18ReadLatched = false, bReg1bReadLatched = false;
+	int tickCpuScale = 0;
+	double clocksPerSample = 0.0;
+	double baseClocksPerSample = 0.0;
 	bool bPlaying[3] = {};
-	int frequency[3] = {};
-	unsigned int wavePointer[3] = {};
-	uint8_t* localBuf[3] = {};
-	unsigned int localBufPointer[3] = {};
-	double eTime[3];
-	unsigned int blockSize;
-	double step = 1 / (double)SAMPLING_FREQUENCY;
+	bool bSoundAudible[3] = {};
+	float masterGain = 0.4f;
+	float chGainL[3] = { 1.0f, 1.0f, 1.0f };
+	float chGainR[3] = { 1.0f, 1.0f, 1.0f };
+	unsigned int baseBufferFrames = 1764;
+	unsigned int dsBufferFrames = 0;
+	DWORD dsBufferBytes = 0;
+	DWORD dsWriteCursor = 0;
+	std::vector<int16_t> mixBuf;
+	int8_t soundOut[3] = {};
+	int sampleAccum[3] = {};
+	int sampleClockCount = 0;
+	double sampleClockAccum = 0.0;
+	int16_t batchBuf[BATCH_BUF_SIZE * 2] = {};
+	unsigned int batchCount = 0;
+	int16_t ringBuf[RING_BUF_SAMPLES * 2] = {};
+	unsigned int ringReadPos = 0;
+	unsigned int ringWritePos = 0;
+	unsigned int ringCount = 0;
+	int16_t lastSampleL = 0;
+	int16_t lastSampleR = 0;
+	unsigned int adaptiveExtraFrames = 0;
+	unsigned int stablePollCount = 0;
+	double smoothedRingCount = 0.0;
+	bool bDrcInitialized = false;
 
 	bool bSaving = false;
 	bool bWrite = false;
@@ -165,7 +171,7 @@ protected:
 	bool bRemoteOn = false;
 	bool bEnterIrq = false;
 
-	int preCpuScale;
+	int preCpuScale = 100;
 };
 
 template<class Archive>
@@ -177,24 +183,16 @@ inline void Mn1271::save(Archive & ar, std::uint32_t const version) const
 	ar(tcaSetVal, tcbSetVal, tccSetVal, tcdSetVal, tceHSetVal, tceLSetVal, tcfHSetVal, tcfLSetVal);
 	ar(tcaCountEnable, tcbCountEnable, tccCountEnable, tcdCountEnable, tceCountEnable, tcfCountEnable);
 	ar(tcaCycleCount, tcbCycleCount, tccCycleCount, tcdCycleCount, tceCycleCount, tcfCycleCount);
-
 	for (int i = 0; i < 3; ++i) {
-		ar(bPlaying[i]);
-		ar(frequency[i]);
+		ar(bPlaying[i], soundOut[i]);
 	}
-	ar(step);
 	ar(bWrite, bRead, bRemoteOn, bEnterIrq, preCpuScale);
+	ar(bReg18ReadLatched, bReg1bReadLatched);
 }
 
 template<class Archive>
 inline void Mn1271::load(Archive & ar, std::uint32_t const version)
 {
-	for (int i = 0; i < 3; ++i) {
-		memset(localBuf[i], 0, blockSize);
-		localBufPointer[i] = 0;
-		eTime[i] = 0;
-	}
-
 	ar(cereal::binary_data(&reg, sizeof(uint8_t) * 32));
 	ar(reg17WriteBuf, reg1aWriteBuf, reg18ReadBuf, reg1bReadBuf);
 	ar(debugTcaEnable, debugTcbEnable, debugTccEnable, debugTcdEnable, debugTceEnable, debugTcfEnable);
@@ -202,11 +200,41 @@ inline void Mn1271::load(Archive & ar, std::uint32_t const version)
 	ar(tcaCountEnable, tcbCountEnable, tccCountEnable, tcdCountEnable, tceCountEnable, tcfCountEnable);
 	ar(tcaCycleCount, tcbCycleCount, tccCycleCount, tcdCycleCount, tceCycleCount, tcfCycleCount);
 	for (int i = 0; i < 3; ++i) {
-		ar(bPlaying[i]);
-		ar(frequency[i]);
+		ar(bPlaying[i], soundOut[i]);
+		if (bPlaying[i]) {
+			if (soundOut[i] == 0) soundOut[i] = 1;
+		}
+		else {
+			soundOut[i] = 0;
+		}
 	}
-	ar(step);
 	ar(bWrite, bRead, bRemoteOn, bEnterIrq, preCpuScale);
+	ar(bReg18ReadLatched, bReg1bReadLatched);
+
+	// 進行中のCJRセーブ状態をクリア
+	bSaving = false;
+	if (saveData != nullptr) {
+		delete saveData;
+		saveData = nullptr;
+	}
+
+	// 異常な preCpuScale に対するガード
+	if (preCpuScale <= 0 || preCpuScale > CPU_SPEED_MAX) {
+		preCpuScale = (g_cpuScale > 0 && g_cpuScale <= CPU_SPEED_MAX) ? g_cpuScale : 100;
+	}
+
+	// ロード後の g_cpuScale に基づきクロック基準値を確定してからサウンドバッファをリセット
+	if (g_cpuScale <= 0) {
+		g_cpuScale = 100;
+	}
+	tickCpuScale = g_cpuScale;
+	baseClocksPerSample = ((double)CLOCK * g_cpuScale * 0.01) / (double)SAMPLING_FREQUENCY;
+	if (baseClocksPerSample <= 0.0) {
+		baseClocksPerSample = (double)CLOCK / (double)SAMPLING_FREQUENCY;
+	}
+	clocksPerSample = baseClocksPerSample;
+	UpdateSoundAudible();
+	ResetSoundBuffers();
 }
 
 #endif

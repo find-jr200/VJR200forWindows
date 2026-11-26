@@ -3,13 +3,11 @@
 #ifndef __CRTC_H__
 #define __CRTC_H__
 #include <cstdint>
-#ifndef _ANDROID
 #include <atlbase.h>
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wincodec.h>
 #include <wincodecsdk.h>
-#endif
 #include "Address.h"
 
 extern const int BITMAP_W;
@@ -25,14 +23,11 @@ public:
 	void Write(int r, uint8_t b);
 
 	void Resize(bool bFullScreen);
-	void TickCounter(int cycles);
+	void TickCounter();
+	void UpdateGetVal();
 	bool IsFullScreen() { return bFullScreen; };
-#ifndef _ANDROID
 	HRESULT OnRender();
 	void DiscardDeviceResources();
-#else
-	void OnRender(uint32_t*  s);
-#endif
 	template <class Archive>
 	void serialize(Archive & ar, std::uint32_t const version);
 
@@ -51,7 +46,6 @@ protected:
 	uint8_t borderColor = 0;
 	uint32_t* pixelData = nullptr;
 	void SetPixelData();
-#ifndef _ANDROID
 	static const wchar_t msc_fontName[];
 	static const FLOAT msc_fontSize;
 
@@ -68,8 +62,6 @@ protected:
 	HRESULT ConvertToD2DBitmap(ID2D1RenderTarget * pRenderTarget, IWICImagingFactory * pIWICFactory, UINT resourceId, UINT destinationWidth, UINT destinationHeight, ID2D1Bitmap ** pBitmap);
 
 
-#endif
-
 	bool bFullScreen = false;
 	uint8_t getVal = 0;
 };
@@ -77,7 +69,7 @@ protected:
 template<class Archive>
 inline void Crtc::serialize(Archive & ar, std::uint32_t const version)
 {
-	ar(borderColor, bFullScreen, getVal);
+	ar(borderColor, getVal);
 }
 
 #endif

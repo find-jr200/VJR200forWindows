@@ -1,4 +1,4 @@
-﻿// license:BSD-3-Clause
+// license:BSD-3-Clause
 // copyright-holders:FIND
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
@@ -254,7 +254,7 @@ INT_PTR CALLBACK Tab3Proc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 {
 	TCHAR str[20];
 	int pos2 = g_soundVolume;
-	int stereo1 = g_stereo1, stereo2 = g_stereo2, stereo3 = g_stereo3, sBufferWriteInterval = g_sBufferWriteInterval;
+	int stereo1 = g_stereo1, stereo2 = g_stereo2, stereo3 = g_stereo3, soundBufferMs = g_soundBufferMs;
 	HWND hBar2 = GetDlgItem(hDlg, IDC_OPTION_VOLUME);
 	HWND hStereo1 = GetDlgItem(hDlg, IDC_OPTION_STEREO1);
 	HWND hStereo2 = GetDlgItem(hDlg, IDC_OPTION_STEREO2);
@@ -265,6 +265,7 @@ INT_PTR CALLBACK Tab3Proc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 	UNREFERENCED_PARAMETER(lParam);
 	switch (message) {
 	case WM_INITDIALOG:
+	{
 		SendMessage(hBar2, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
 		SendMessage(hBar2, TBM_SETTICFREQ, 10, 0);
 		SendMessage(hBar2, TBM_SETPOS, TRUE, pos2);
@@ -285,21 +286,25 @@ INT_PTR CALLBACK Tab3Proc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 		SendMessage(hStereo3, TBM_SETPOS, TRUE, stereo3);
 		SendMessage(hStereo3, TBM_SETPAGESIZE, 0, 1);
 
-		SendMessage(hWriteInterval, TBM_SETRANGE, TRUE, MAKELPARAM(0, 5));
+		int bufPos = (soundBufferMs - 20 + 5) / 10;
+		if (bufPos < 0) bufPos = 0;
+		if (bufPos > 8) bufPos = 8;
+
+		SendMessage(hWriteInterval, TBM_SETRANGE, TRUE, MAKELPARAM(0, 8));
 		SendMessage(hWriteInterval, TBM_SETTICFREQ, 1, 0);
-		SendMessage(hWriteInterval, TBM_SETPOS, TRUE, (100 - sBufferWriteInterval) / 10 );
+		SendMessage(hWriteInterval, TBM_SETPOS, TRUE, bufPos);
 		SendMessage(hWriteInterval, TBM_SETPAGESIZE, 0, 1);
 
 		wsprintf(str, _T("%d %%"), pos2);
 		SetWindowText(GetDlgItem(hDlg, IDC_OPTION_VOLUMEVIEW), (LPCTSTR)str);
 
-		wsprintf(str, _T("1/%ds"), sBufferWriteInterval);
+		wsprintf(str, _T("%d ms"), 20 + bufPos * 10);
 		SetWindowText(GetDlgItem(hDlg, IDC_OPTION_WRITEINTERVALVIEW), (LPCTSTR)str);
 
 		CheckDlgButton(hDlg, IDC_OPTION_BGPLAY, g_bBGPlay ? 1 : 0);
 
 		return (INT_PTR)TRUE;
-		break;
+	}
 	case WM_HSCROLL:
 		if (GetDlgItem(hDlg, IDC_OPTION_VOLUME) == (HWND)lParam)
 		{
@@ -322,8 +327,10 @@ INT_PTR CALLBACK Tab3Proc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 		}
 		if (GetDlgItem(hDlg, IDC_OPTION_WRITEINTERVAL) == (HWND)lParam)
 		{
-			sBufferWriteInterval = (int)SendMessage(hWriteInterval, TBM_GETPOS, NULL, NULL);
-			wsprintf(str, _T("1/%ds"), 100 - sBufferWriteInterval * 10);
+			int bufPos = (int)SendMessage(hWriteInterval, TBM_GETPOS, NULL, NULL);
+			if (bufPos < 0) bufPos = 0;
+			if (bufPos > 8) bufPos = 8;
+			wsprintf(str, _T("%d ms"), 20 + bufPos * 10);
 			SetWindowText(GetDlgItem(hDlg, IDC_OPTION_WRITEINTERVALVIEW), (LPCTSTR)str);
 		}
 
@@ -336,15 +343,20 @@ INT_PTR CALLBACK Tab3Proc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 		case IDOK:
 		{
 			g_soundVolume = (int)SendMessage(hBar2, TBM_GETPOS, NULL, NULL);
-			sys.pMn1271->SetVolume(g_soundVolume);
-
 			g_stereo1 = (int)SendMessage(hStereo1, TBM_GETPOS, NULL, NULL);
 			g_stereo2 = (int)SendMessage(hStereo2, TBM_GETPOS, NULL, NULL);
 			g_stereo3 = (int)SendMessage(hStereo3, TBM_GETPOS, NULL, NULL);
-			g_sBufferWriteInterval = 100 - 10 * (int)SendMessage(hWriteInterval, TBM_GETPOS, NULL, NULL);
-			sys.pMn1271->SetPan(2, g_stereo1);
-			sys.pMn1271->SetPan(0, g_stereo2);
-			sys.pMn1271->SetPan(1, g_stereo3);
+			int bufPos = (int)SendMessage(hWriteInterval, TBM_GETPOS, NULL, NULL);
+			if (bufPos < 0) bufPos = 0;
+			if (bufPos > 8) bufPos = 8;
+			g_soundBufferMs = 20 + bufPos * 10;
+			if (sys.pMn1271 != nullptr) {
+				sys.pMn1271->SetVolume(g_soundVolume);
+				sys.pMn1271->SetPan(2, g_stereo1);
+				sys.pMn1271->SetPan(0, g_stereo2);
+				sys.pMn1271->SetPan(1, g_stereo3);
+				sys.pMn1271->UpdateSoundBufferMs(g_soundBufferMs);
+			}
 			g_bBGPlay = (IsDlgButtonChecked(hDlg, IDC_OPTION_BGPLAY) ? true : false);
 
 			EndDialog(hDlg, LOWORD(wParam));
@@ -376,15 +388,15 @@ INT_PTR CALLBACK Tab3Proc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 			SendMessage(hStereo3, TBM_SETPOS, TRUE, 5);
 			SendMessage(hStereo3, TBM_SETPAGESIZE, 0, 1);
 
-			SendMessage(hWriteInterval, TBM_SETRANGE, TRUE, MAKELPARAM(0, 5));
+			SendMessage(hWriteInterval, TBM_SETRANGE, TRUE, MAKELPARAM(0, 8));
 			SendMessage(hWriteInterval, TBM_SETTICFREQ, 1, 0);
-			SendMessage(hWriteInterval, TBM_SETPOS, TRUE, 4);
+			SendMessage(hWriteInterval, TBM_SETPOS, TRUE, 2);
 			SendMessage(hWriteInterval, TBM_SETPAGESIZE, 0, 1);
 
 			wsprintf(str, _T("%d %%"), 40);
 			SetWindowText(GetDlgItem(hDlg, IDC_OPTION_VOLUMEVIEW), (LPCTSTR)str);
 
-			wsprintf(str, _T("1/%ds"), 60);
+			wsprintf(str, _T("%d ms"), 40);
 			SetWindowText(GetDlgItem(hDlg, IDC_OPTION_WRITEINTERVALVIEW), (LPCTSTR)str);
 
 			CheckDlgButton(hDlg, IDC_OPTION_BGPLAY, 0);

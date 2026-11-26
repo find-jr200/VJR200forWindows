@@ -1,4 +1,4 @@
-﻿// license:BSD-3-Clause
+// license:BSD-3-Clause
 // copyright-holders:FIND
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
@@ -9,13 +9,10 @@
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 #include "stdafx.h"
-#ifdef _ANDROID
-#include <pthread.h>
-#else
 #include <Shlobj.h>
 #include <Shlwapi.h>
 #include <mmsystem.h>
-#endif
+#include <process.h>
 #include <iostream>
 #include <fstream>
 #include <math.h>
@@ -33,9 +30,42 @@ extern JRSystem sys;
 
 using namespace std;
 
-CEREAL_CLASS_VERSION(Mn1271, CEREAL_VER);
+namespace {
+	const int PRESCALE_SHIFT[4] = { 0, 3, 6, 8 };
 
-#ifndef _ANDROID
+	inline int CalcInitialTimerCycle(unsigned int setVal, int shift)
+	{
+		return (int)((setVal + 1) << shift);
+	}
+
+	inline int CalcReloadTimerCycle(unsigned int setVal, unsigned int fullScale, int shift)
+	{
+		unsigned int ticks = (setVal == 0) ? fullScale : (setVal + 1);
+		return (int)(ticks << shift);
+	}
+
+	inline DWORD RingDistance(DWORD from, DWORD to, DWORD size)
+	{
+		return (to >= from) ? (to - from) : (size - from + to);
+	}
+
+	inline int16_t ClampSample(int32_t v)
+	{
+		if (v > 32767) return 32767;
+		if (v < -32768) return -32768;
+		return (int16_t)v;
+	}
+
+	inline unsigned int SanitizeSoundBufferMs(int ms)
+	{
+		if (ms <= 0) return 40;
+		if (ms < 20) return 20;
+		if (ms > 100) return 100;
+		return (unsigned int)ms;
+	}
+}
+
+CEREAL_CLASS_VERSION(Mn1271, CEREAL_VER);
 
 Mn1271::Mn1271()
 {
@@ -43,37 +73,7 @@ Mn1271::Mn1271()
 
 Mn1271::~Mn1271()
 {
-	SoundOff();
-
-	for (int i = 0; i < 3; ++i) {
-		if (pSecondary[i]) {
-			pSecondary[i]->Release();
-			pSecondary[i] = nullptr;
-		}
-	}
-
-	if (pPrimary) {
-		pPrimary->Release();
-		pPrimary = nullptr;
-	}
-
-	if (pDS) {
-		pDS->Release();
-		pDS = nullptr;
-	}
-
-	for (int i = 0; i < 3; ++i) {
-		if (bufWriteEvent[i] != NULL)
-			CloseHandle(bufWriteEvent[i]);
-	}
-
-	for (int i = 0; i < 3; ++i) {
-		if (localBuf[i] != nullptr) {
-			delete[] localBuf[i];
-			localBuf[i] = nullptr;
-		}
-
-	}
+	ShutdownAudio();
 
 	if (saveData != nullptr) {
 		delete saveData;
@@ -88,119 +88,118 @@ Mn1271::~Mn1271()
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 bool Mn1271::Init(void)
 {
-	dsBufferSize = (int)(SAMPLING_FREQUENCY * 2 / g_sBufferWriteInterval * SOUNDBUFFER_BLOCK_NUM);
-	blockSize = dsBufferSize / SOUNDBUFFER_BLOCK_NUM;
+	unsigned int bufferMs = SanitizeSoundBufferMs(g_soundBufferMs);
+	baseBufferFrames = (unsigned int)((SAMPLING_FREQUENCY * bufferMs) / 1000);
 
-	for (int i = 0; i < 3; ++i) {
-		localBuf[i] = new uint8_t[blockSize];
-		eTime[i] = 0;
+	dsBufferFrames = (unsigned int)(SAMPLING_FREQUENCY * 350 / 1000);
+	dsBufferBytes = dsBufferFrames * 4;
+	mixBuf.assign(dsBufferFrames * 2, 0);
+
+	InitializeCriticalSection(&csRing);
+	InitializeCriticalSection(&csDS);
+	bCsInitialized = true;
+
+	if (g_cpuScale <= 0) {
+		g_cpuScale = 100;
 	}
-
-	HRESULT ret;
-
-	for (int i = 0; i < 3; ++i) {
-		bufWriteEvent[i] = CreateEvent(NULL, TRUE, TRUE, NULL);
-		if (bufWriteEvent[i] == NULL)
-			return false;
+	tickCpuScale = g_cpuScale;
+	baseClocksPerSample = ((double)CLOCK * g_cpuScale * 0.01) / (double)SAMPLING_FREQUENCY;
+	if (baseClocksPerSample <= 0.0) {
+		baseClocksPerSample = (double)CLOCK / (double)SAMPLING_FREQUENCY;
 	}
-
-
-	// DirectSound8を作成
-	ret = DirectSoundCreate8(NULL, &pDS, NULL);
-	if (FAILED(ret)) {
-		return false;
-	}
-
-	// 強調モード
-	ret = pDS->SetCooperativeLevel(g_hMainWnd, DSSCL_EXCLUSIVE | DSSCL_PRIORITY);
-	if (FAILED(ret)) {
-		return false;
-	}
-
-	if (!CreatePrimaryBuffer())
-		return false;
-
-	for (int i = 0; i < 3; ++i)
-	{
-		if (!CreateSoundBuffer(&pSecondary[i]))
-			return false;
-		ret = pSecondary[i]->QueryInterface(IID_IDirectSoundNotify8, (LPVOID*)&pNotify[i]);
-		if (FAILED(ret))
-			return false;
-		for (int j = 0; j < SOUNDBUFFER_BLOCK_NUM + 1; ++j) {
-			g_hEvent[i][j] = CreateEvent(NULL, FALSE, FALSE, NULL);
-			if (g_hEvent[i][j] == NULL)
-				return false;
-		}
-	}
+	clocksPerSample = baseClocksPerSample;
 
 	SetVolume(g_soundVolume);
 	SetPan(2, g_stereo1);
 	SetPan(0, g_stereo2);
 	SetPan(1, g_stereo3);
+	UpdateSoundAudible();
+	ResetSoundBuffers();
 
-	DSBPOSITIONNOTIFY pn[3][SOUNDBUFFER_BLOCK_NUM + 1];
-	for (int i = 0; i < 3; ++i) {
-		pn[i][0].dwOffset = 0;
-		pn[i][0].hEventNotify = g_hEvent[i][0];
-
-		pn[i][1].dwOffset = dsBufferSize / SOUNDBUFFER_BLOCK_NUM;
-		pn[i][1].hEventNotify = g_hEvent[i][1];
-
-		pn[i][2].dwOffset = dsBufferSize / SOUNDBUFFER_BLOCK_NUM * 2;
-		pn[i][2].hEventNotify = g_hEvent[i][2];
-
-		pn[i][3].dwOffset = dsBufferSize / SOUNDBUFFER_BLOCK_NUM * 3;
-		pn[i][3].hEventNotify = g_hEvent[i][3];
-
-		pn[i][4].dwOffset = dsBufferSize / SOUNDBUFFER_BLOCK_NUM * 4;
-		pn[i][4].hEventNotify = g_hEvent[i][4];
-
-		pn[i][SOUNDBUFFER_BLOCK_NUM].dwOffset = DSBPN_OFFSETSTOP;
-		pn[i][SOUNDBUFFER_BLOCK_NUM].hEventNotify = g_hEvent[i][SOUNDBUFFER_BLOCK_NUM];
-
-		ret = pNotify[i]->SetNotificationPositions(SOUNDBUFFER_BLOCK_NUM + 1, pn[i]);
-		if (FAILED(ret))
-			return false;
+	// DirectSound とポーリングスレッド初期化（失敗時は無音フォールバックで続行）
+	if (!InitDirectSound()) {
+		bAudioAvailable = false;
+		bAudioFaulted = true;
 	}
+
 	return true;
 }
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// DirectSoundのボリューム設定
+// DirectSound のボリューム設定（ソフトウェアミキシング用ゲイン）
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Mn1271::SetVolume(int vol)
 {
-	float f = log10f(vol * 0.01f) * 2000;
-	if (f < -10000) f = -10000;
-	if (pPrimary != nullptr) pPrimary->SetVolume((int)f);
+	if (vol < 0) vol = 0;
+	if (vol > 100) vol = 100;
+	masterGain = (float)vol * 0.01f;
 }
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// DirectSoundのパン設定
+// DirectSound のパン設定（ソフトウェアミキシング用 L/R ゲイン）
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Mn1271::SetPan(int ch, int val)
 {
-	val = (val - 5) * 10;
-	float f = 0;
-	if (val < 0) {
-		f = powf(100.f, log10f((float)-val)) * -1;
+	if (ch < 0 || ch >= 3)
+		return;
+	if (val < 0) val = 0;
+	if (val > 10) val = 10;
+
+	int d = (val - 5) * 10;
+	if (d == 0) {
+		chGainL[ch] = 1.0f;
+		chGainR[ch] = 1.0f;
+	}
+	else if (d < 0) {
+		chGainL[ch] = 1.0f;
+		chGainR[ch] = (val == 0) ? 0.0f : powf(10.0f, -(float)(d * d) / 2000.0f);
 	}
 	else {
-		f = powf(100.f, log10f((float)val));
+		chGainL[ch] = (val == 10) ? 0.0f : powf(10.0f, -(float)(d * d) / 2000.0f);
+		chGainR[ch] = 1.0f;
 	}
-
-	if (f < -10000) f = -10000;
-	if (f > 10000) f = 10000;
-	if (pSecondary[ch] != nullptr) pSecondary[ch]->SetPan((int)f);
 }
-#endif
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// サウンドバッファ長の更新
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////
+void Mn1271::UpdateSoundBufferMs(int bufferMs)
+{
+	unsigned int sanitized = SanitizeSoundBufferMs(bufferMs);
+	unsigned int newBaseFrames = (unsigned int)((SAMPLING_FREQUENCY * sanitized) / 1000);
+
+	if (bCsInitialized) EnterCriticalSection(&csRing);
+	baseBufferFrames = newBaseFrames;
+	adaptiveExtraFrames = 0;
+	stablePollCount = 0;
+	if (bCsInitialized) LeaveCriticalSection(&csRing);
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// 可聴周波数上限キャッシュの更新
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////
+void Mn1271::UpdateSoundAudible()
+{
+	int shiftC = PRESCALE_SHIFT[(reg[0x12] & (uint8_t)(TimerCounter8::PRESCALE)) >> 3];
+	int shiftD = PRESCALE_SHIFT[(reg[0x14] & (uint8_t)(TimerCounter8::PRESCALE)) >> 3];
+	int shiftF = PRESCALE_SHIFT[(reg[0x19] & (uint8_t)(TimerCounter16::PRESCALE)) >> 3];
+
+	bSoundAudible[0] = (CalcReloadTimerCycle(tccSetVal, 0x100, shiftC) >= MIN_SOUND_HALF_CYCLES);
+	bSoundAudible[1] = (CalcReloadTimerCycle(tcdSetVal, 0x100, shiftD) >= MIN_SOUND_HALF_CYCLES);
+	bSoundAudible[2] = (CalcReloadTimerCycle((tcfHSetVal << 8) + tcfLSetVal, 0x10000, shiftF) >= MIN_SOUND_HALF_CYCLES);
+}
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -208,112 +207,153 @@ void Mn1271::SetPan(int ch, int val)
 // TCA～TCFのカウンタを更新し、割り込みをかける
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-void Mn1271::TickTimerCounter(int cycles)
+void Mn1271::TickTimerCounter()
 {
-	double tickTime = (double)cycles / (CLOCK * g_cpuScale * 0.01);
-	int ps = 0;
+	if (tickCpuScale != g_cpuScale) {
+		tickCpuScale = g_cpuScale;
+		baseClocksPerSample = ((double)CLOCK * g_cpuScale * 0.01) / (double)SAMPLING_FREQUENCY;
+		if (baseClocksPerSample <= 0.0) baseClocksPerSample = (double)CLOCK / (double)SAMPLING_FREQUENCY;
+		clocksPerSample = baseClocksPerSample;
+		if (sampleClockAccum >= clocksPerSample) sampleClockAccum = 0.0;
+	}
 
 	// テープロード用カウンタ
 	if (((reg[7] & 0x40) != 0) && (g_pTapeFormat != nullptr))
-		g_pTapeFormat->TickCounter(cycles);
-
-	// サウンド処理
-	for (int i = 0; i < 3; ++i) {
-		eTime[i] += tickTime;
-	}
+		g_pTapeFormat->TickCounter();
 
 	// TCA　シリアル
-	ps = reg[0xe] & (uint8_t)(IntenalTimer::PRESCALE);
-	ps = GetPrescale(ps >> 3);
-	int tcaCycle = tcaSetVal * ps;
-
-	if (tcaCycle != 0 && tcaCountEnable != 0) {
-		tcaCycleCount += cycles;
-		if (tcaCycleCount >= tcaCycle && (g_debug == -1 || debugTcaEnable)) {
-			AssertIrq((int)(IrqType::TCA));
-			tcaCycleCount -= tcaCycle;
-			reg[0xe] |= 0x20;
+	if (tcaCountEnable != 0) {
+		int shift = PRESCALE_SHIFT[(reg[0xe] & (uint8_t)(IntenalTimer::PRESCALE)) >> 3];
+		--tcaCycleCount;
+		if (tcaCycleCount < 0) {
+			int tcaCycle = CalcReloadTimerCycle(tcaSetVal, 0x100, shift);
+			tcaCycleCount = tcaCycle - 1;
+			if (g_debug == -1 || debugTcaEnable) {
+				AssertIrq((int)(IrqType::TCA));
+				reg[0xe] |= 0x20;
+			}
 		}
-		reg[0xf] = tcaSetVal - (tcaCycleCount / ps);
+		reg[0xf] = (uint8_t)(tcaCycleCount >> shift);
 	}
 
 	// TCB　テンポ
-	ps = reg[0x10] & (uint8_t)(IntenalTimer::PRESCALE);
-	ps = GetPrescale(ps >> 3);
-	int tcbCycle = tcbSetVal * ps;
-
-	if (tcbCycle != 0 && tcbCountEnable != 0) {
-		tcbCycleCount += cycles;
-		if (tcbCycleCount >= tcbCycle && (g_debug == -1 || debugTcbEnable)) {
-			AssertIrq((int)(IrqType::TCB));
-			tcbCycleCount -= tcbCycle;
-			reg[0x10] |= 0x20;
+	if (tcbCountEnable != 0) {
+		int shift = PRESCALE_SHIFT[(reg[0x10] & (uint8_t)(IntenalTimer::PRESCALE)) >> 3];
+		--tcbCycleCount;
+		if (tcbCycleCount < 0) {
+			int tcbCycle = CalcReloadTimerCycle(tcbSetVal, 0x100, shift);
+			tcbCycleCount = tcbCycle - 1;
+			if (g_debug == -1 || debugTcbEnable) {
+				AssertIrq((int)(IrqType::TCB));
+				reg[0x10] |= 0x20;
+			}
 		}
-		reg[0x11] = tcbSetVal - (tcbCycleCount / ps);
+		reg[0x11] = (uint8_t)(tcbCycleCount >> shift);
 	}
 
 	// TCC　サウンド
-	ps = reg[0x12] & (uint8_t)(TimerCounter8::PRESCALE);
-	ps = GetPrescale(ps >> 3);
-	int tccCycle = tccSetVal * ps;
-
-	if (tccCycle != 0 && tccCountEnable != 0) {
-		tccCycleCount += cycles;
-		if (tccCycleCount >= tccCycle && (g_debug == -1 || debugTccEnable)) {
-			AssertIrq((int)(IrqType::TCC));
-			tccCycleCount -= tccCycle;
-			reg[0x12] |= 0x20;
+	if (tccCountEnable != 0) {
+		int shift = PRESCALE_SHIFT[(reg[0x12] & (uint8_t)(TimerCounter8::PRESCALE)) >> 3];
+		if (bPlaying[0] && bSoundAudible[0]) {
+			sampleAccum[0] += soundOut[0];
 		}
-		reg[0x13] = tccSetVal - (tccCycleCount / ps);
+		--tccCycleCount;
+		if (tccCycleCount < 0) {
+			int tccCycle = CalcReloadTimerCycle(tccSetVal, 0x100, shift);
+			if (bPlaying[0]) {
+				soundOut[0] = -soundOut[0];
+			}
+			tccCycleCount = tccCycle - 1;
+			if (g_debug == -1 || debugTccEnable) {
+				AssertIrq((int)(IrqType::TCC));
+				reg[0x12] |= 0x20;
+			}
+		}
+		reg[0x13] = (uint8_t)(tccCycleCount >> shift);
 	}
 
 	// TCD　サウンド
-	ps = reg[0x14] & (uint8_t)(TimerCounter8::PRESCALE);
-	ps = GetPrescale(ps >> 3);
-	int tcdCycle = tcdSetVal * ps;
-
-	if (tcdCycle != 0 && tcdCountEnable != 0) {
-		tcdCycleCount += cycles;
-		if (tcdCycleCount >= tcdCycle && (g_debug == -1 || debugTcdEnable)) {
-			AssertIrq((int)(IrqType::TCD));
-			tcdCycleCount -= tcdCycle;
-			reg[0x14] |= 0x20;
+	if (tcdCountEnable != 0) {
+		int shift = PRESCALE_SHIFT[(reg[0x14] & (uint8_t)(TimerCounter8::PRESCALE)) >> 3];
+		if (bPlaying[1] && bSoundAudible[1]) {
+			sampleAccum[1] += soundOut[1];
 		}
-		reg[0x15] = tcdSetVal - (tcdCycleCount / ps);
+		--tcdCycleCount;
+		if (tcdCycleCount < 0) {
+			int tcdCycle = CalcReloadTimerCycle(tcdSetVal, 0x100, shift);
+			if (bPlaying[1]) {
+				soundOut[1] = -soundOut[1];
+			}
+			tcdCycleCount = tcdCycle - 1;
+			if (g_debug == -1 || debugTcdEnable) {
+				AssertIrq((int)(IrqType::TCD));
+				reg[0x14] |= 0x20;
+			}
+		}
+		reg[0x15] = (uint8_t)(tcdCycleCount >> shift);
 	}
 
 	// TCE　リアルタイム
-	ps = reg[0x16] & (uint8_t)(TimerCounter16::PRESCALE);
-	ps = GetPrescale(ps >> 3);
-	int tceCycle = ((tceHSetVal << 8) + tceLSetVal) * ps;
-
-	if (tceCycle != 0 && tceCountEnable == 1) {
-		tceCycleCount += cycles;
-		if (tceCycleCount >= tceCycle && (g_debug == -1 || debugTceEnable)) {
-			AssertIrq((int)(IrqType::TCE));
-			tceCycleCount -= tceCycle;
-			reg[0x16] |= 0x20;
+	if (tceCountEnable != 0) {
+		int shift = PRESCALE_SHIFT[(reg[0x16] & (uint8_t)(TimerCounter16::PRESCALE)) >> 3];
+		--tceCycleCount;
+		if (tceCycleCount < 0) {
+			unsigned int tceVal = (tceHSetVal << 8) + tceLSetVal;
+			int tceCycle = CalcReloadTimerCycle(tceVal, 0x10000, shift);
+			tceCycleCount = tceCycle - 1;
+			if (g_debug == -1 || debugTceEnable) {
+				AssertIrq((int)(IrqType::TCE));
+				reg[0x16] |= 0x20;
+			}
 		}
-		int c = ((tceHSetVal << 8) + tceLSetVal) - (tceCycleCount / ps);
-		reg[0x17] = c >> 8;
-		reg[0x18] = c & 0xff;
+		int c = tceCycleCount >> shift;
+		reg[0x17] = (uint8_t)(c >> 8);
+		reg[0x18] = (uint8_t)(c & 0xff);
 	}
 
 	// TCF　サウンド
-	ps = reg[0x19] & (uint8_t)(TimerCounter16::PRESCALE);
-	ps = GetPrescale(ps >> 3);
-	int tcfCycle = ((tcfHSetVal << 8) + tcfLSetVal) * ps;
-
-	if (tcfCycle != 0 && tcfCountEnable == 1) {
-		tcfCycleCount += cycles;
-		if (tcfCycleCount >= tcfCycle && (g_debug == -1 || debugTcfEnable)) {
-			AssertIrq((int)(IrqType::TCF));
-			tcfCycleCount -= tcfCycle;
-			reg[0x19] |= 0x20;
+	if (tcfCountEnable != 0) {
+		int shift = PRESCALE_SHIFT[(reg[0x19] & (uint8_t)(TimerCounter16::PRESCALE)) >> 3];
+		if (bPlaying[2] && bSoundAudible[2]) {
+			sampleAccum[2] += soundOut[2];
 		}
-		int c = ((tcfHSetVal << 8) + tcfLSetVal) - (tcfCycleCount / ps);
-		reg[0x1a] = c >> 8;
-		reg[0x1b] = c & 0xff;
+		--tcfCycleCount;
+		if (tcfCycleCount < 0) {
+			unsigned int tcfVal = (tcfHSetVal << 8) + tcfLSetVal;
+			int tcfCycle = CalcReloadTimerCycle(tcfVal, 0x10000, shift);
+			if (bPlaying[2]) {
+				soundOut[2] = -soundOut[2];
+			}
+			tcfCycleCount = tcfCycle - 1;
+			if (g_debug == -1 || debugTcfEnable) {
+				AssertIrq((int)(IrqType::TCF));
+				reg[0x19] |= 0x20;
+			}
+		}
+		int c = tcfCycleCount >> shift;
+		reg[0x1a] = (uint8_t)(c >> 8);
+		reg[0x1b] = (uint8_t)(c & 0xff);
+	}
+
+	// 44.1kHz ダウンサンプリング（ボックスフィルタ平均化＋ステレオミキシング）
+	++sampleClockCount;
+	sampleClockAccum += 1.0;
+	if (sampleClockAccum >= clocksPerSample) {
+		sampleClockAccum -= clocksPerSample;
+		float mixL = 0.0f;
+		float mixR = 0.0f;
+		for (int i = 0; i < 3; ++i) {
+			int32_t chSample = (sampleAccum[i] * SOUND_AMPLITUDE) / sampleClockCount;
+			sampleAccum[i] = 0;
+			mixL += (float)chSample * chGainL[i];
+			mixR += (float)chSample * chGainR[i];
+		}
+		sampleClockCount = 0;
+		batchBuf[batchCount * 2] = ClampSample((int32_t)(mixL * masterGain));
+		batchBuf[batchCount * 2 + 1] = ClampSample((int32_t)(mixR * masterGain));
+		if (++batchCount >= BATCH_BUF_SIZE) {
+			FlushSoundBuffer();
+		}
 	}
 }
 
@@ -330,61 +370,51 @@ void Mn1271::AssertIrq(int type)
 	case (int)(IrqType::KON) :
 		if (reg[0x1e] & (uint8_t)Reg1e::PI0_MASK) {
 			reg[0x1c] |= (uint8_t)Reg1c::PI0_STAT;
-			sys.pCpu->irq();
 		}
 		break;
 	case (int)(IrqType::SYSINT) :
 		if (reg[0x1e] & (uint8_t)Reg1e::PI1_MASK) {
 			reg[0x1c] |= (uint8_t)Reg1c::PI1_STAT;
-			sys.pCpu->irq();
 		}
 		break;
 	case (int)(IrqType::USERINT) :
 		if (reg[0x1e] & (uint8_t)Reg1e::PI2_MASK) {
 			reg[0x1c] |= (uint8_t)Reg1c::PI2_STAT;
-			sys.pCpu->irq();
 		}
 		break;
 	case (int)(IrqType::SERIAL) :
 		if (reg[0x1e] & (uint8_t)Reg1e::SERIAL_MASK) {
 			reg[0x1c] |= (uint8_t)Reg1c::SERIAL_STAT;
-			sys.pCpu->irq();
 		}
 		break;
 	case (int)(IrqType::TCA) :
 		if (reg[0x1f] & (uint8_t)Reg1f::TCA_MASK) {
 			reg[0x1d] |= (uint8_t)Reg1d::TCA_STAT;
-			sys.pCpu->irq();
 		}
-		 break;
+		break;
 	case (int)(IrqType::TCB) :
 		if (reg[0x1f] & (uint8_t)Reg1f::TCB_MASK) {
 			reg[0x1d] |= (uint8_t)Reg1d::TCB_STAT;
-			sys.pCpu->irq();
 		}
 		break;
 	case (int)(IrqType::TCC) :
 		if (reg[0x1f] & (uint8_t)Reg1f::TCC_MASK) {
 			reg[0x1d] |= (uint8_t)Reg1d::TCC_STAT;
-			sys.pCpu->irq();
 		}
 		break;
 	case (int)(IrqType::TCD) :
 		if (reg[0x1f] & (uint8_t)Reg1f::TCD_MASK) {
 			reg[0x1d] |= (uint8_t)Reg1d::TCD_STAT;
-			sys.pCpu->irq();
 		}
 		break;
 	case (int)(IrqType::TCE) :
 		if (reg[0x1f] & (uint8_t)Reg1f::TCE_MASK) {
 			reg[0x1d] |= (uint8_t)Reg1d::TCE_STAT;
-			sys.pCpu->irq();
 		}
 		break;
 	case (int)(IrqType::TCF) :
 		if (reg[0x1f] & (uint8_t)Reg1f::TCF_MASK) {
 			reg[0x1d] |= (uint8_t)Reg1d::TCF_STAT;
-			sys.pCpu->irq();
 		}
 		break;
 	}
@@ -394,19 +424,30 @@ void Mn1271::AssertIrq(int type)
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// レジスタ0x1C, 0x1DのMSB設定
+// レジスタ0x1C, 0x1DのMSB設定とCPU IRQライン同期
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Mn1271::SetIrqFlag()
 {
-	if ((reg[0x1c] & 0x7f) || (reg[0x1d] & 0x7f)) {
+	if ((reg[0x1c] & reg[0x1e] & 0x7f) || (reg[0x1d] & reg[0x1f] & 0x7f)) {
 		reg[0x1c] |= 0x80;
 		reg[0x1d] |= 0x80;
+		if (sys.pCpu != nullptr) {
+			sys.pCpu->irq();
+		}
 	}
 	else {
 		reg[0x1c] &= 0x7f;
 		reg[0x1d] &= 0x7f;
+		if (sys.pCpu != nullptr) {
+			sys.pCpu->clear_irq();
+		}
 	}
+}
+
+void Mn1271::SyncIrqLine()
+{
+	SetIrqFlag();
 }
 
 
@@ -529,10 +570,17 @@ uint8_t Mn1271::Read(uint8_t r)
 		break;
 	case 0x17:
 		b = reg[r];
-		//reg18ReadBuf = reg[0x18];
+		reg18ReadBuf = reg[0x18];
+		bReg18ReadLatched = true;
 		break;
 	case 0x18:
-		b = reg[r]; // ここがレジャックで影響する！！！！！！！！！！！！！！！
+		if (bReg18ReadLatched) {
+			b = reg18ReadBuf;
+			bReg18ReadLatched = false;
+		}
+		else {
+			b = reg[r];
+		}
 		break;
 	case 0x19:
 		b = reg[r];
@@ -542,10 +590,17 @@ uint8_t Mn1271::Read(uint8_t r)
 		break;
 	case 0x1a:
 		b = reg[r];
-		// reg1bReadBuf = reg[0x1b];
+		reg1bReadBuf = reg[0x1b];
+		bReg1bReadLatched = true;
 		break;
 	case 0x1b:
-		b = reg[r];
+		if (bReg1bReadLatched) {
+			b = reg1bReadBuf;
+			bReg1bReadLatched = false;
+		}
+		else {
+			b = reg[r];
+		}
 		break;
 	case 0x1c:
 		b = reg[r];
@@ -780,6 +835,7 @@ void Mn1271::Write(uint8_t r, uint8_t val)
 	case 0xc:
 		reg[r] = val;
 		SetIrqMask1(6, (val & 64) ? 1 : 0);
+		SetIrqFlag();
 		break;
 	case 0xd:
 		reg[r] = val;
@@ -788,81 +844,77 @@ void Mn1271::Write(uint8_t r, uint8_t val)
 	case 0xe:
 		reg[r] = val & 0x59;
 		reg[0x1d] &= 0xfe;
-		SetIrqFlag();
 
-		tcaCycleCount = 0;
 		Reg0e_write(val);
+		tcaCycleCount = CalcInitialTimerCycle(tcaSetVal, PRESCALE_SHIFT[(reg[0xe] & (uint8_t)(IntenalTimer::PRESCALE)) >> 3]) - 1;
 		SetIrqMask2(0, (val & 64) ? 1 : 0);
+		SetIrqFlag();
 		break;
 	case 0xf:
 		reg[r] = val;
 		tcaSetVal = val;
-		if (val == 0)
-			tcaSetVal = 0x100;
-		tcaCycleCount = 0;
+		tcaCycleCount = CalcInitialTimerCycle(tcaSetVal, PRESCALE_SHIFT[(reg[0xe] & (uint8_t)(IntenalTimer::PRESCALE)) >> 3]) - 1;
 		reg[0xe] &= 0x59;
 		break;
 	case 0x10:
 		reg[r] = val & 0x59;
 		reg[0x1d] &= 0xfd;
-		SetIrqFlag();
 
-		tcbCycleCount = 0;
 		Reg10_write(val);
+		tcbCycleCount = CalcInitialTimerCycle(tcbSetVal, PRESCALE_SHIFT[(reg[0x10] & (uint8_t)(IntenalTimer::PRESCALE)) >> 3]) - 1;
 		SetIrqMask2(1, (val & 64) ? 1 : 0);
+		SetIrqFlag();
 		break;
 	case 0x11:
 		reg[r] = val;
 		tcbSetVal = val;
-		if (val == 0)
-			tcbSetVal = 0x100;
-		tcbCycleCount = 0;
+		tcbCycleCount = CalcInitialTimerCycle(tcbSetVal, PRESCALE_SHIFT[(reg[0x10] & (uint8_t)(IntenalTimer::PRESCALE)) >> 3]) - 1;
 		reg[0x10] &= 0x59;
 		break;
 	case 0x12:
 		reg[r] = val & 0x5f;
 		reg[0x1d] &= 0xfb;
-		SetIrqFlag();
 
-		tccCycleCount = 0;
 		Reg12_write(val);
+		tccCycleCount = CalcInitialTimerCycle(tccSetVal, PRESCALE_SHIFT[(reg[0x12] & (uint8_t)(TimerCounter8::PRESCALE)) >> 3]) - 1;
+		UpdateSoundAudible();
 		SetIrqMask2(2, (val & 64) ? 1 : 0);
+		SetIrqFlag();
 		break;
 	case 0x13:
 		reg[r] = val;
 		tccSetVal = val;
-		if (val == 0)
-			tccSetVal = 0x100;
-		tccCycleCount = 0;
-		SetSoundData(0);
+		tccCycleCount = CalcInitialTimerCycle(tccSetVal, PRESCALE_SHIFT[(reg[0x12] & (uint8_t)(TimerCounter8::PRESCALE)) >> 3]) - 1;
+		UpdateSoundAudible();
 		reg[0x12] &= 0x5f;
 		break;
 	case 0x14:
 		reg[r] = val & 0x5f;
 		reg[0x1d] &= 0xf7;
-		SetIrqFlag();
 
-		tcdCycleCount = 0;
 		Reg14_write(val);
+		tcdCycleCount = CalcInitialTimerCycle(tcdSetVal, PRESCALE_SHIFT[(reg[0x14] & (uint8_t)(TimerCounter8::PRESCALE)) >> 3]) - 1;
+		UpdateSoundAudible();
 		SetIrqMask2(3, (val & 64) ? 1 : 0);
+		SetIrqFlag();
 		break;
 	case 0x15:
 		reg[r] = val;
 		tcdSetVal = val;
-		if (val == 0)
-			tcdSetVal = 0x100;
-		tcdCycleCount = 0;
-		SetSoundData(1);
+		tcdCycleCount = CalcInitialTimerCycle(tcdSetVal, PRESCALE_SHIFT[(reg[0x14] & (uint8_t)(TimerCounter8::PRESCALE)) >> 3]) - 1;
+		UpdateSoundAudible();
 		reg[0x14] &= 0x5f;
 		break;
 	case 0x16:
 		reg[r] = val & 0x5f;
 		reg[0x1d] &= 0xef;
-		SetIrqFlag();
 
-		tceCycleCount = 0;
 		Reg16_write(val);
+		tceCycleCount = CalcInitialTimerCycle((tceHSetVal << 8) | tceLSetVal, PRESCALE_SHIFT[(reg[0x16] & (uint8_t)(TimerCounter16::PRESCALE)) >> 3]) - 1;
+		if (tceCountEnable != 0)
+			bReg18ReadLatched = false;
 		SetIrqMask2(4, (val & 64) ? 1 : 0);
+		SetIrqFlag();
 		break;
 	case 0x17:
 		reg17WriteBuf = val;
@@ -874,19 +926,21 @@ void Mn1271::Write(uint8_t r, uint8_t val)
 		reg[r] = val;
 		tceLSetVal = val;
 
-		if (tceHSetVal == 0 && tceLSetVal == 0)
-			tceHSetVal = 0x100;
-		tceCycleCount = 0;
+		tceCycleCount = CalcInitialTimerCycle((tceHSetVal << 8) | tceLSetVal, PRESCALE_SHIFT[(reg[0x16] & (uint8_t)(TimerCounter16::PRESCALE)) >> 3]) - 1;
+		bReg18ReadLatched = false;
 		reg[0x16] &= 0x5f;
 		break;
 	case 0x19:
 		reg[r] = val & 0x5f;
 		reg[0x1d] &= 0xdf;
-		SetIrqFlag();
 
-		tcfCycleCount = 0;
 		Reg19_write(val);
+		tcfCycleCount = CalcInitialTimerCycle((tcfHSetVal << 8) | tcfLSetVal, PRESCALE_SHIFT[(reg[0x19] & (uint8_t)(TimerCounter16::PRESCALE)) >> 3]) - 1;
+		UpdateSoundAudible();
+		if (tcfCountEnable != 0)
+			bReg1bReadLatched = false;
 		SetIrqMask2(5, (val & 64) ? 1 : 0);
+		SetIrqFlag();
 		break;
 	case 0x1a:
 		reg1aWriteBuf = val;
@@ -898,10 +952,9 @@ void Mn1271::Write(uint8_t r, uint8_t val)
 		reg[r] = val;
 		tcfLSetVal = val;
 
-		if (tcfHSetVal == 0 && tcfLSetVal == 0)
-			tcfHSetVal = 0x100;
-		tcfCycleCount = 0;
-		SetSoundData(2);
+		tcfCycleCount = CalcInitialTimerCycle((tcfHSetVal << 8) | tcfLSetVal, PRESCALE_SHIFT[(reg[0x19] & (uint8_t)(TimerCounter16::PRESCALE)) >> 3]) - 1;
+		UpdateSoundAudible();
+		bReg1bReadLatched = false;
 		reg[0x19] &= 0x5f;
 		break;
 	case 0x1c:
@@ -911,10 +964,12 @@ void Mn1271::Write(uint8_t r, uint8_t val)
 	case 0x1e:
 		reg[r] = val & 0x47;
 		Reg1e_write(val);
+		SetIrqFlag();
 		break;
 	case 0x1f:
 		reg[r] = val & 0x3f;
 		Reg1f_write(val);
+		SetIrqFlag();
 		break;
 	}
 }
@@ -966,13 +1021,11 @@ void Mn1271::Reg3_write(uint8_t val)
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Mn1271::Reg5_write(uint8_t val)
 {
-#ifndef _ANDROID
 	val = ~val;
 
 	sys.pPrinter->Write(val);
 
 	return;
-#endif
 }
 
 
@@ -984,8 +1037,8 @@ void Mn1271::Reg5_write(uint8_t val)
 void Mn1271::Reg7_write(uint8_t val)
 {
 	if ((val & 0x40) != 0 && bRemoteOn == false) {
+		preCpuScale = g_cpuScale;
 		if (g_bOverClockLoad) {
-			preCpuScale = g_cpuScale;
 			g_cpuScale = CPU_SPEED_MAX;
 		}
 		bRemoteOn = true;
@@ -994,7 +1047,7 @@ void Mn1271::Reg7_write(uint8_t val)
 	}
 
 	if ((val & 0x40) == 0 && bRemoteOn == true) {
-		if (g_bOverClockLoad) {
+		if (g_bOverClockLoad && preCpuScale > 0) {
 			g_cpuScale = preCpuScale;
 		}
 		bRemoteOn = false;
@@ -1073,17 +1126,33 @@ void Mn1271::Reg0d_write(uint8_t val)
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Mn1271::SoundOn()
 {
-#ifndef _ANDROID
-	for (int i = 0; i < 3; ++i)
-		pSecondary[i]->Play(0, 0, DSBPLAY_LOOPING);
-#else
-	SLresult result;
-	for (int i = 0; i < 3; ++i) {
-		if (bqPlayerPlay[i] != NULL)
-			result = (*bqPlayerPlay[i])->SetPlayState(bqPlayerPlay[i], SL_PLAYSTATE_PLAYING);
-	}
-#endif
 	g_bSoundOn = true;
+	if (!bCsInitialized || !bAudioAvailable || bAudioFaulted || pSecondary == nullptr) {
+		ResetSoundBuffers();
+		return;
+	}
+
+	EnterCriticalSection(&csDS);
+	ResetSoundBuffers();
+	ClearDirectSoundBufferLocked();
+	dsWriteCursor = 0;
+
+	HRESULT hr = pSecondary->SetCurrentPosition(0);
+	if (SUCCEEDED(hr)) {
+		hr = pSecondary->Play(0, 0, DSBPLAY_LOOPING);
+	}
+	if (hr == DSERR_BUFFERLOST) {
+		if (SUCCEEDED(pSecondary->Restore())) {
+			ClearDirectSoundBufferLocked();
+			pSecondary->SetCurrentPosition(0);
+			hr = pSecondary->Play(0, 0, DSBPLAY_LOOPING);
+		}
+	}
+	bSoundPlaying = SUCCEEDED(hr);
+	if (bSoundPlaying) {
+		consecutiveErrors = 0;
+	}
+	LeaveCriticalSection(&csDS);
 }
 
 
@@ -1094,43 +1163,16 @@ void Mn1271::SoundOn()
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Mn1271::SoundOff()
 {
-#ifndef _ANDROID
-	for (int i = 0; i < 3; ++i)
-		pSecondary[i]->Stop();
-#else
-	SLresult result;
-	for (int i = 0; i < 3; ++i) {
-		if (bqPlayerPlay[i] != NULL)
-			result = (*bqPlayerPlay[i])->SetPlayState(bqPlayerPlay[i], SL_PLAYSTATE_PAUSED);
-	}
-#endif
 	g_bSoundOn = false;
-}
+	if (!bCsInitialized)
+		return;
 
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-//
-// プリスケール値取得
-//
-////////////////////////////////////////////////////////////////////////////////////////////////////
-int Mn1271::GetPrescale(int i)
-{
-	switch (i)
-	{
-	case 0:
-		return 1;
-		break;
-	case 1:
-		return 8;
-		break;
-	case 2:
-		return 64;
-		break;
-	case 3:
-		return 256;
-		break;
+	EnterCriticalSection(&csDS);
+	bSoundPlaying = false;
+	if (pSecondary != nullptr) {
+		pSecondary->Stop();
 	}
-	return 0;
+	LeaveCriticalSection(&csDS);
 }
 
 
@@ -1159,55 +1201,6 @@ void Mn1271::Reg10_write(uint8_t val)
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// サウンド設定（引数:0→TCC　1→TCD　2→TCF）
-//
-////////////////////////////////////////////////////////////////////////////////////////////////////
-void Mn1271::SetSoundData(int ch)
-{
-	uint8_t val;
-	int data, ps, f, c;
-
-	switch (ch) {
-	case 0:
-		val = reg[0x12];
-		data = val & (uint8_t)(TimerCounter8::DATA);
-		ps = val & (uint8_t)(TimerCounter8::PRESCALE);
-		ps = GetPrescale(ps >> 3);
-		ps *= 2; // サウンド機能のみ1/2の周波数
-
-		c = tccSetVal;
-		f = (int)(CLOCK / ((float)c * ps));
-		SetFrequency(0, f);
-		break;
-	case 1:
-		val = reg[0x14];
-		data = val & (uint8_t)(TimerCounter8::DATA);
-		ps = val & (uint8_t)(TimerCounter8::PRESCALE);
-		ps = GetPrescale(ps >> 3);
-		ps *= 2; // サウンド機能のみ1/2の周波数
-
-		c = tcdSetVal;
-		f = (int)(CLOCK / ((float)c * ps));
-		SetFrequency(1, f);
-		break;
-	case 2:
-		val = reg[0x19];
-		data = val & (uint8_t)(TimerCounter16::DATA);
-		ps = val & (uint8_t)(TimerCounter16::PRESCALE);
-		ps = GetPrescale(ps >> 3);
-		ps *= 2; // サウンド機能のみ1/2の周波数
-
-		c = tcfHSetVal << 8;
-		c += tcfLSetVal;
-		f = (int)(CLOCK / ((float)c * ps));
-		SetFrequency(2, f);
-		break;
-	}
-}
-
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-//
 // TCC（サウンド設定）
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1215,26 +1208,14 @@ void Mn1271::Reg12_write(uint8_t val)
 {
 	int data = val & (uint8_t)(TimerCounter8::DATA);
 	tccCountEnable = data ? 1 : 0;
-	int ps = val & (uint8_t)(TimerCounter8::PRESCALE);
-	ps = GetPrescale(ps >> 3);
-	ps *= 2; // サウンド機能のみ1/2の周波数
-
-	int f = 0;
-	unsigned int c = tccSetVal;
 	if (data == 6) {
-		PlaySound(0);
-		if (c != 0) {
-			f = (int)(CLOCK / ((float)c * ps));
-			if (ps == 128)
-				f -= (int)(0.030612244 * f - 2.020408163); // オンチを直す補正式
-			SetFrequency(0, f);
-		}
-		else {
-			StopSound(0);
-		}
+		bPlaying[0] = true;
+		if (soundOut[0] == 0)
+			soundOut[0] = 1;
 	}
 	else {
-		StopSound(0);
+		bPlaying[0] = false;
+		soundOut[0] = 0;
 	}
 }
 
@@ -1248,26 +1229,14 @@ void Mn1271::Reg14_write(uint8_t val)
 {
 	int data = val & (uint8_t)(TimerCounter8::DATA);
 	tcdCountEnable = data ? 1 : 0;
-	int ps = val & (uint8_t)(TimerCounter8::PRESCALE);
-	ps = GetPrescale(ps >> 3);
-	ps *= 2; // サウンド機能のみ1/2の周波数
-
-	int f = 0;
-	unsigned int c = tcdSetVal;
 	if (data == 6) {
-		PlaySound(1);
-		if (c != 0) {
-			f = (int)(CLOCK / ((float)c * ps));
-			if (ps == 128)
-				f -= (int)(0.030612244 * f - 2.020408163); // オンチを直す補正式
-			SetFrequency(1, f);
-		}
-		else {
-			StopSound(1);
-		}
+		bPlaying[1] = true;
+		if (soundOut[1] == 0)
+			soundOut[1] = 1;
 	}
 	else {
-		StopSound(1);
+		bPlaying[1] = false;
+		soundOut[1] = 0;
 	}
 }
 
@@ -1297,32 +1266,15 @@ void Mn1271::Reg16_write(uint8_t val)
 void Mn1271::Reg19_write(uint8_t val)
 {
 	int data = val & (uint8_t)(TimerCounter16::DATA);
-	if (data == 0) {
-		tcfCountEnable = 0;
-	}
-	else {
-		tcfCountEnable = 1;
-	}
-
-	int ps = val & (uint8_t)(TimerCounter16::PRESCALE);
-	ps = GetPrescale(ps >> 3);
-	ps *= 2; // サウンド機能のみ1/2の周波数
-
-	int f = 0;
-	unsigned int c = tcfHSetVal << 8;
-	c += tcfLSetVal;
+	tcfCountEnable = (data == 0) ? 0 : 1;
 	if (data == 6) {
-		PlaySound(2);
-		if (c != 0) {
-			f = (int)(CLOCK / ((float)c * ps));
-			SetFrequency(2, f);
-		}
-		else {
-			StopSound(2);
-		}
+		bPlaying[2] = true;
+		if (soundOut[2] == 0)
+			soundOut[2] = 1;
 	}
 	else {
-		StopSound(2);
+		bPlaying[2] = false;
+		soundOut[2] = 0;
 	}
 }
 
@@ -1383,270 +1335,528 @@ void Mn1271::Reg1f_write(uint8_t val)
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// DirectSound プライマリバッファ作成
+// DirectSound と単一ポーリングスレッドの初期化
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-#ifndef _ANDROID
-BOOL Mn1271::CreatePrimaryBuffer(void)
+bool Mn1271::InitDirectSound()
 {
-	HRESULT ret;
-	WAVEFORMATEX wf;
+	if (g_hMainWnd == NULL)
+		return false;
 
-	// プライマリサウンドバッファの作成
-	DSBUFFERDESC dsdesc;
-	ZeroMemory(&dsdesc, sizeof(DSBUFFERDESC));
-	dsdesc.dwSize = sizeof(DSBUFFERDESC);
-	dsdesc.dwFlags = DSBCAPS_PRIMARYBUFFER | DSBCAPS_CTRLVOLUME;
-	dsdesc.dwBufferBytes = 0;
-	dsdesc.lpwfxFormat = NULL;
-	ret = pDS->CreateSoundBuffer(&dsdesc, &pPrimary, NULL);
-	if (FAILED(ret)) {
-		return FALSE;
+	HRESULT ret = DirectSoundCreate8(NULL, &pDS, NULL);
+	if (FAILED(ret) || pDS == nullptr) {
+		return false;
 	}
 
-	// プライマリバッファのステータスを決定
-	wf.cbSize = sizeof(WAVEFORMATEX);
-	wf.wFormatTag = WAVE_FORMAT_PCM;
-	wf.nChannels = 1;
-	wf.nSamplesPerSec = SAMPLING_FREQUENCY;
-	wf.wBitsPerSample = 16;
-	wf.nBlockAlign = wf.nChannels * wf.wBitsPerSample / 8;
-	wf.nAvgBytesPerSec = wf.nSamplesPerSec * wf.nBlockAlign;
-	ret = pPrimary->SetFormat(&wf);
+	ret = pDS->SetCooperativeLevel(g_hMainWnd, DSSCL_PRIORITY);
 	if (FAILED(ret)) {
-		return FALSE;
+		pDS->Release();
+		pDS = nullptr;
+		return false;
 	}
 
-	return TRUE;
+	if (!CreateSoundBuffer() || pSecondary == nullptr) {
+		if (pSecondary != nullptr) {
+			pSecondary->Release();
+			pSecondary = nullptr;
+		}
+		pDS->Release();
+		pDS = nullptr;
+		return false;
+	}
+
+	ClearDirectSoundBufferLocked();
+
+	hStopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
+	if (hStopEvent == NULL) {
+		pSecondary->Release();
+		pSecondary = nullptr;
+		pDS->Release();
+		pDS = nullptr;
+		return false;
+	}
+
+	bAudioAvailable = true;
+	bAudioFaulted = false;
+	InterlockedExchange(&bAudioRunning, 1);
+	unsigned int threadId = 0;
+	hSoundThread = (HANDLE)_beginthreadex(NULL, 0, &SoundThreadProc, this, 0, &threadId);
+	if (hSoundThread == NULL) {
+		bAudioAvailable = false;
+		InterlockedExchange(&bAudioRunning, 0);
+		CloseHandle(hStopEvent);
+		hStopEvent = NULL;
+		pSecondary->Release();
+		pSecondary = nullptr;
+		pDS->Release();
+		pDS = nullptr;
+		return false;
+	}
+
+	SetThreadPriority(hSoundThread, THREAD_PRIORITY_ABOVE_NORMAL);
+	return true;
 }
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// DirectSound バッファ作成
+// DirectSound とポーリングスレッドの安全な終了処理
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-BOOL Mn1271::CreateSoundBuffer(LPDIRECTSOUNDBUFFER *dsb)
+void Mn1271::ShutdownAudio()
 {
-	HRESULT ret;
-	WAVEFORMATEX wf;
+	InterlockedExchange(&bAudioRunning, 0);
+	if (hStopEvent != NULL) {
+		SetEvent(hStopEvent);
+	}
 
+	bool threadStopped = true;
+	if (hSoundThread != NULL) {
+		DWORD waitRes = WaitForSingleObject(hSoundThread, SOUND_STOP_TIMEOUT_MS);
+		if (waitRes != WAIT_OBJECT_0) {
+			threadStopped = false;
+		}
+		CloseHandle(hSoundThread);
+		hSoundThread = NULL;
+	}
+
+	if (hStopEvent != NULL) {
+		CloseHandle(hStopEvent);
+		hStopEvent = NULL;
+	}
+
+	g_bSoundOn = false;
+	bSoundPlaying = false;
+	bAudioAvailable = false;
+
+	if (!threadStopped) {
+		// タイムアウト時はスレッドが使用中の可能性が高いため、リソースを解放してUAFを起こさない
+		return;
+	}
+
+	if (pSecondary != nullptr) {
+		pSecondary->Stop();
+		pSecondary->Release();
+		pSecondary = nullptr;
+	}
+
+	if (pDS != nullptr) {
+		pDS->Release();
+		pDS = nullptr;
+	}
+
+	if (bCsInitialized) {
+		DeleteCriticalSection(&csDS);
+		DeleteCriticalSection(&csRing);
+		bCsInitialized = false;
+	}
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// DirectSound ステレオセカンダリバッファ作成
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////
+bool Mn1271::CreateSoundBuffer()
+{
+	if (pDS == nullptr || dsBufferBytes == 0)
+		return false;
+
+	WAVEFORMATEX wf = {};
+	wf.cbSize = 0;
 	wf.wFormatTag = WAVE_FORMAT_PCM;
-	wf.nChannels = 1;
+	wf.nChannels = 2;
 	wf.nSamplesPerSec = SAMPLING_FREQUENCY;
-	wf.nBlockAlign = 2;
-	wf.nAvgBytesPerSec = SAMPLING_FREQUENCY * 2;
 	wf.wBitsPerSample = 16;
+	wf.nBlockAlign = (wf.nChannels * wf.wBitsPerSample) / 8;
+	wf.nAvgBytesPerSec = wf.nSamplesPerSec * wf.nBlockAlign;
 
-	DSBUFFERDESC dsdesc;
-	ZeroMemory(&dsdesc, sizeof(DSBUFFERDESC));
+	DSBUFFERDESC dsdesc = {};
 	dsdesc.dwSize = sizeof(DSBUFFERDESC);
-	if (g_bBGPlay)
-		dsdesc.dwFlags = DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_LOCDEFER | DSBCAPS_CTRLPOSITIONNOTIFY | DSBCAPS_CTRLPAN | DSBCAPS_GLOBALFOCUS;
-	else
-		dsdesc.dwFlags = DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_LOCDEFER | DSBCAPS_CTRLPOSITIONNOTIFY | DSBCAPS_CTRLPAN;
-	dsdesc.dwBufferBytes = dsBufferSize;
+	dsdesc.dwFlags = DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_LOCSOFTWARE | (g_bBGPlay ? DSBCAPS_GLOBALFOCUS : 0);
+	dsdesc.dwBufferBytes = dsBufferBytes;
 	dsdesc.lpwfxFormat = &wf;
 	dsdesc.guid3DAlgorithm = DS3DALG_DEFAULT;
-	ret = pDS->CreateSoundBuffer(&dsdesc, dsb, NULL);
+
+	HRESULT ret = pDS->CreateSoundBuffer(&dsdesc, &pSecondary, NULL);
 	if (FAILED(ret))
-		return FALSE;
+		return false;
 
-	return TRUE;
+	return true;
 }
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// DirectSoundのバッファに再生データコピー ※この関数は別スレッドから実行される
+// DirectSound バッファ無音クリア（csDS ロック保持状態で呼ぶ）
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-void Mn1271::SoundDataCopy(int ch, UINT n)
+void Mn1271::ClearDirectSoundBufferLocked()
 {
-	HRESULT hr = E_FAIL;
-	LPBYTE lpBlockAdd1, lpBlockAdd2;
-	DWORD blockSize1, blockSize2;
-	BOOL err;
+	if (pSecondary == nullptr || dsBufferBytes == 0)
+		return;
 
-	DWORD d = WaitForSingleObject(bufWriteEvent[ch], INFINITE);
-
-	if (d == WAIT_OBJECT_0) {
-		err = ResetEvent(bufWriteEvent[ch]);
-		_ASSERT(err);
-
-		if (pSecondary[ch] != nullptr)
-			hr = pSecondary[ch]->Lock(blockSize * n, blockSize, (LPVOID*)&lpBlockAdd1, &blockSize1, (LPVOID*)&lpBlockAdd2, &blockSize2, 0);
-		if (FAILED(hr))
-			return;
-
-		for (unsigned int a = localBufPointer[ch]; a < blockSize; a += 2) {
-			int16_t d = GetWave(ch);
-			*(localBuf[ch] + a) = (uint8_t)d;
-			*(localBuf[ch] + a + 1) = (uint8_t)(d >> 8);
-			localBufPointer[ch] += 2;
+	LPVOID lp1 = nullptr, lp2 = nullptr;
+	DWORD s1 = 0, s2 = 0;
+	HRESULT hr = pSecondary->Lock(0, dsBufferBytes, &lp1, &s1, &lp2, &s2, DSBLOCK_ENTIREBUFFER);
+	if (hr == DSERR_BUFFERLOST) {
+		if (SUCCEEDED(pSecondary->Restore())) {
+			hr = pSecondary->Lock(0, dsBufferBytes, &lp1, &s1, &lp2, &s2, DSBLOCK_ENTIREBUFFER);
 		}
-		_ASSERT(localBufPointer[ch] <= blockSize);
-
-		memcpy_s(lpBlockAdd1, blockSize1, localBuf[ch], blockSize1);
-
-		if (blockSize2 != 0)
-			memcpy_s(lpBlockAdd2, blockSize2, localBuf[ch] + blockSize1, blockSize2);
-
-		if (pSecondary[ch] != nullptr)
-			pSecondary[ch]->Unlock(lpBlockAdd1, blockSize1, lpBlockAdd2, blockSize2);
-
-		eTime[ch] = 0;
-		localBufPointer[ch] = 0;
-
-		err = SetEvent(bufWriteEvent[ch]);
-		_ASSERT(err);
+	}
+	if (SUCCEEDED(hr)) {
+		if (lp1 != nullptr && s1 > 0 && s1 <= dsBufferBytes)
+			memset(lp1, 0, s1);
+		if (lp2 != nullptr && s2 > 0 && s1 + s2 <= dsBufferBytes)
+			memset(lp2, 0, s2);
+		pSecondary->Unlock(lp1, s1, lp2, s2);
 	}
 }
-#endif
+
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// Chごとの再生値返す
+// 連続エラー発生時の無音フォールバック（csDS ロック保持状態で呼ぶ）
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-int16_t Mn1271::GetWave(int ch)
+void Mn1271::HandleAudioErrorLocked()
 {
-	int16_t val;
-
-	double t = 1 / (double)frequency[ch];
-
-	if (bPlaying[ch]) {
-		val = (int16_t)SquareWave(frequency[ch], wavePointer[ch] * step) * 7000; // 適当に±7000にしておく
-		++wavePointer[ch];
+	if (++consecutiveErrors >= MAX_CONSECUTIVE_AUDIO_ERRORS) {
+		bAudioFaulted = true;
+		bSoundPlaying = false;
+		if (pSecondary != nullptr) {
+			pSecondary->Stop();
+		}
 	}
-	else {
-		val = 0;
-	}
-
-	if (wavePointer[ch] > (unsigned int)(t / step))
-		wavePointer[ch] = 0;
-
-	return val;
 }
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// 矩形波の値を返す（引数:f=周波数　t=時刻）
+// サウンドポーリングスレッド本体
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-double Mn1271::SquareWave(int f, double t)
+unsigned __stdcall Mn1271::SoundThreadProc(void* p)
 {
-	if (f == 0)
+	Mn1271* self = reinterpret_cast<Mn1271*>(p);
+	if (self == nullptr)
 		return 0;
 
-	double tt = 1 / (double)f;
-	while (t > tt) t -= tt;
+	HRESULT hrCom = CoInitializeEx(NULL, COINIT_MULTITHREADED);
 
-	double span = tt / 2;
-	if (t < span)
-		return 1.0;
-	else
-		return -1.0;
+	while (InterlockedCompareExchange(&self->bAudioRunning, 0, 0) != 0) {
+		DWORD waitMs = self->bSoundPlaying ? SOUND_POLL_INTERVAL_MS : 20;
+		DWORD wr = WaitForSingleObject(self->hStopEvent, waitMs);
+		if (wr == WAIT_OBJECT_0 || wr == WAIT_FAILED) {
+			break;
+		}
+		if (InterlockedCompareExchange(&self->bAudioRunning, 0, 0) == 0) {
+			break;
+		}
+		self->PollSoundOutput();
+	}
+
+	if (SUCCEEDED(hrCom)) {
+		CoUninitialize();
+	}
+	return 0;
 }
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// サウンド再生（Chごと）
+// DirectSound バッファへの定期ポーリング書き込み
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-void Mn1271::PlaySound(int ch)
+void Mn1271::PollSoundOutput()
 {
-	WriteLocalBuffer(ch);
+	if (!bCsInitialized)
+		return;
 
-	bPlaying[ch] = true;
+	EnterCriticalSection(&csDS);
+	PollSoundOutputLocked();
+	LeaveCriticalSection(&csDS);
 }
 
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-//
-// サウンド停止（Chごと）
-//
-////////////////////////////////////////////////////////////////////////////////////////////////////
-void Mn1271::StopSound(int ch)
+void Mn1271::PollSoundOutputLocked()
 {
-	WriteLocalBuffer(ch);
+	if (!bAudioAvailable || bAudioFaulted || !bSoundPlaying || pSecondary == nullptr || dsBufferBytes == 0)
+		return;
 
-	bPlaying[ch] = false;
-}
+	DWORD status = 0;
+	HRESULT hr = pSecondary->GetStatus(&status);
+	if (FAILED(hr)) {
+		HandleAudioErrorLocked();
+		return;
+	}
 
+	if (status & DSBSTATUS_BUFFERLOST) {
+		hr = pSecondary->Restore();
+		if (FAILED(hr)) {
+			if (!g_bBGPlay && g_hMainWnd != NULL && GetForegroundWindow() != g_hMainWnd)
+				return;
+			HandleAudioErrorLocked();
+			return;
+		}
+		ClearDirectSoundBufferLocked();
+		dsWriteCursor = 0;
+		pSecondary->SetCurrentPosition(0);
+		hr = pSecondary->Play(0, 0, DSBPLAY_LOOPING);
+		if (FAILED(hr)) {
+			if (!g_bBGPlay && g_hMainWnd != NULL && GetForegroundWindow() != g_hMainWnd)
+				return;
+			HandleAudioErrorLocked();
+			return;
+		}
+		consecutiveErrors = 0;
+		return;
+	}
 
-////////////////////////////////////////////////////////////////////////////////////////////////////
-//
-// 生成する波形の周波数設定（Chごと）　スピーカーを保護するため15KHz以下しか再生しない
-//
-////////////////////////////////////////////////////////////////////////////////////////////////////
-void Mn1271::SetFrequency(int ch, int f)
-{
-	WriteLocalBuffer(ch);
+	if ((status & DSBSTATUS_PLAYING) == 0) {
+		if (!g_bBGPlay && g_hMainWnd != NULL && GetForegroundWindow() != g_hMainWnd)
+			return;
+		hr = pSecondary->Play(0, 0, DSBPLAY_LOOPING);
+		if (FAILED(hr)) {
+			HandleAudioErrorLocked();
+		}
+		return;
+	}
 
-	if (f >= 1 && f <= 15000) {
-		frequency[ch] = f;
+	DWORD playCursor = 0, writeCursor = 0;
+	hr = pSecondary->GetCurrentPosition(&playCursor, &writeCursor);
+	if (FAILED(hr) || playCursor >= dsBufferBytes || writeCursor >= dsBufferBytes) {
+		HandleAudioErrorLocked();
+		return;
+	}
+
+	EnterCriticalSection(&csRing);
+	unsigned int curBaseFrames = baseBufferFrames;
+	unsigned int curExtra = adaptiveExtraFrames;
+	LeaveCriticalSection(&csRing);
+
+	DWORD minMarginBytes = (DWORD)((SAMPLING_FREQUENCY * 10 / 1000) * 4);
+	DWORD playToWrite = RingDistance(playCursor, writeCursor, dsBufferBytes);
+	DWORD desiredLeadBytes = (DWORD)((curBaseFrames + (curExtra / 2)) * 4);
+	DWORD minLeadBytes = playToWrite + minMarginBytes;
+	DWORD targetLeadBytes = (desiredLeadBytes > minLeadBytes) ? desiredLeadBytes : minLeadBytes;
+	DWORD maxLeadBytes = (dsBufferBytes / 2) & ~3u;
+	if (targetLeadBytes > maxLeadBytes)
+		targetLeadBytes = maxLeadBytes;
+
+	DWORD playToOur = RingDistance(playCursor, dsWriteCursor, dsBufferBytes);
+	if (playToOur < playToWrite || playToOur > (dsBufferBytes - playToWrite)) {
+		dsWriteCursor = ((writeCursor + 3u) & ~3u);
+		if (dsWriteCursor >= dsBufferBytes)
+			dsWriteCursor %= dsBufferBytes;
+		playToOur = RingDistance(playCursor, dsWriteCursor, dsBufferBytes);
+	}
+
+	if (playToOur >= targetLeadBytes) {
+		consecutiveErrors = 0;
+		return;
+	}
+
+	DWORD bytesToWrite = (targetLeadBytes - playToOur) & ~3u;
+	DWORD maxSafeBytes = (dsBufferBytes - playToOur) & ~3u;
+	if (bytesToWrite > maxSafeBytes)
+		bytesToWrite = maxSafeBytes;
+	DWORD mixBufBytes = (DWORD)(mixBuf.size() * sizeof(int16_t));
+	if (bytesToWrite > mixBufBytes)
+		bytesToWrite = mixBufBytes & ~3u;
+	if (bytesToWrite == 0) {
+		consecutiveErrors = 0;
+		return;
+	}
+
+	unsigned int framesToWrite = bytesToWrite / 4;
+	EnterCriticalSection(&csRing);
+	unsigned int avail = (ringCount < framesToWrite) ? ringCount : framesToWrite;
+	for (unsigned int i = 0; i < avail; ++i) {
+		int16_t l = ringBuf[ringReadPos * 2];
+		int16_t r = ringBuf[ringReadPos * 2 + 1];
+		ringReadPos = (ringReadPos + 1) & (RING_BUF_SAMPLES - 1);
+		--ringCount;
+		mixBuf[i * 2] = l;
+		mixBuf[i * 2 + 1] = r;
+		lastSampleL = l;
+		lastSampleR = r;
+	}
+
+	int16_t sl = lastSampleL;
+	int16_t sr = lastSampleR;
+	for (unsigned int i = avail; i < framesToWrite; ++i) {
+		sl = (int16_t)((sl * 31) / 32);
+		if (sl > -16 && sl < 16) sl = 0;
+		sr = (int16_t)((sr * 31) / 32);
+		if (sr > -16 && sr < 16) sr = 0;
+		mixBuf[i * 2] = sl;
+		mixBuf[i * 2 + 1] = sr;
+	}
+	lastSampleL = sl;
+	lastSampleR = sr;
+
+	// 低スペック環境でのアンダーランに応じて目標バッファ量を動的に拡大・復元
+	unsigned int maxExtra = (unsigned int)(SAMPLING_FREQUENCY * 120 / 1000);
+	if (avail < framesToWrite) {
+		stablePollCount = 0;
+		unsigned int step = (unsigned int)(SAMPLING_FREQUENCY * 10 / 1000);
+		adaptiveExtraFrames += step;
+		if (adaptiveExtraFrames > maxExtra)
+			adaptiveExtraFrames = maxExtra;
 	}
 	else {
-		bPlaying[ch] = false;
-	}
-}
-
-#ifndef _ANDROID
-////////////////////////////////////////////////////////////////////////////////////////////////////
-//
-// ローカルバッファ書込み
-//
-////////////////////////////////////////////////////////////////////////////////////////////////////
-void Mn1271::WriteLocalBuffer(int ch)
-{
-
-	DWORD d = WaitForSingleObject(bufWriteEvent[ch], INFINITE);
-
-	if (d == WAIT_OBJECT_0) {
-		BOOL err;
-		err = ResetEvent(bufWriteEvent[ch]);
-		_ASSERT(err);
-
-		if (eTime[ch] >= step) {
-			unsigned int c = (int)(eTime[ch] / step);
-			for (unsigned int i = 0; i < c; ++i) {
-				if (localBufPointer[ch] + 2 > blockSize)
-					break;
-				eTime[ch] = 0;
-				int16_t d = GetWave(ch);
-				*(localBuf[ch] + localBufPointer[ch]++) = (uint8_t)d;
-				*(localBuf[ch] + localBufPointer[ch]++) = (uint8_t)(d >> 8);
+		if (++stablePollCount >= 250) {
+			stablePollCount = 0;
+			if (adaptiveExtraFrames > 0) {
+				unsigned int decay = (unsigned int)(SAMPLING_FREQUENCY * 5 / 1000);
+				adaptiveExtraFrames = (adaptiveExtraFrames > decay) ? (adaptiveExtraFrames - decay) : 0;
 			}
-			_ASSERT(localBufPointer[ch] <= blockSize);
 		}
+	}
+	LeaveCriticalSection(&csRing);
 
-		err = SetEvent(bufWriteEvent[ch]);
-		_ASSERT(err);
+	LPVOID lp1 = nullptr, lp2 = nullptr;
+	DWORD s1 = 0, s2 = 0;
+	hr = pSecondary->Lock(dsWriteCursor, bytesToWrite, &lp1, &s1, &lp2, &s2, 0);
+	if (hr == DSERR_BUFFERLOST) {
+		if (SUCCEEDED(pSecondary->Restore())) {
+			hr = pSecondary->Lock(dsWriteCursor, bytesToWrite, &lp1, &s1, &lp2, &s2, 0);
+		}
+	}
+	if (FAILED(hr)) {
+		HandleAudioErrorLocked();
+		return;
+	}
+
+	if ((s1 > 0 && lp1 == nullptr) || (s2 > 0 && lp2 == nullptr) || (s1 + s2 > bytesToWrite)) {
+		pSecondary->Unlock(lp1, 0, lp2, 0);
+		HandleAudioErrorLocked();
+		return;
+	}
+
+	const uint8_t* src = reinterpret_cast<const uint8_t*>(mixBuf.data());
+	if (s1 > 0) memcpy(lp1, src, s1);
+	if (s2 > 0) memcpy(lp2, src + s1, s2);
+	pSecondary->Unlock(lp1, s1, lp2, s2);
+
+	dsWriteCursor = (dsWriteCursor + s1 + s2) % dsBufferBytes;
+	consecutiveErrors = 0;
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// 目標リングバッファ残量の算出（csRing ロック保持状態で呼ぶ）
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////
+unsigned int Mn1271::GetTargetBufferedLocked() const
+{
+	unsigned int frameSamples = (g_refRate > 0) ? (SAMPLING_FREQUENCY / (unsigned int)g_refRate) : 735;
+	unsigned int baseTarget = (baseBufferFrames > frameSamples) ? baseBufferFrames : frameSamples;
+	unsigned int target = baseTarget + adaptiveExtraFrames;
+	if (target > RING_BUF_SAMPLES / 2)
+		target = RING_BUF_SAMPLES / 2;
+	return target;
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// サウンドバッファのリセット
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////
+void Mn1271::ResetSoundBuffers()
+{
+	unsigned int targetBuffered = 0;
+	if (bCsInitialized) EnterCriticalSection(&csRing);
+	targetBuffered = GetTargetBufferedLocked();
+	unsigned int prefill = targetBuffered + (baseBufferFrames / 2);
+	if (prefill >= RING_BUF_SAMPLES)
+		prefill = RING_BUF_SAMPLES - 1;
+
+	memset(ringBuf, 0, sizeof(ringBuf));
+	ringReadPos = 0;
+	ringWritePos = prefill;
+	ringCount = prefill;
+	lastSampleL = 0;
+	lastSampleR = 0;
+	for (int i = 0; i < 3; ++i) {
+		sampleAccum[i] = 0;
+	}
+	if (bCsInitialized) LeaveCriticalSection(&csRing);
+
+	batchCount = 0;
+	sampleClockCount = 0;
+	sampleClockAccum = 0.0;
+	smoothedRingCount = (double)targetBuffered;
+	bDrcInitialized = false;
+	if (baseClocksPerSample > 0.0)
+		clocksPerSample = baseClocksPerSample;
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// バッチバッファをスレッド間リングバッファへ転送
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////
+void Mn1271::FlushSoundBuffer(bool bEndOfFrame)
+{
+	if (!bCsInitialized) {
+		batchCount = 0;
+		return;
+	}
+
+	unsigned int count = batchCount;
+	if (count == 0 && !bEndOfFrame)
+		return;
+
+	EnterCriticalSection(&csRing);
+	unsigned int targetBuffered = GetTargetBufferedLocked();
+	unsigned int maxBuffered = targetBuffered * 2 + (targetBuffered / 2);
+	if (maxBuffered > RING_BUF_SAMPLES)
+		maxBuffered = RING_BUF_SAMPLES;
+
+	for (unsigned int i = 0; i < count; ++i) {
+		if (ringCount >= maxBuffered) {
+			ringReadPos = (ringReadPos + 1) & (RING_BUF_SAMPLES - 1);
+			--ringCount;
+		}
+		ringBuf[ringWritePos * 2] = batchBuf[i * 2];
+		ringBuf[ringWritePos * 2 + 1] = batchBuf[i * 2 + 1];
+		ringWritePos = (ringWritePos + 1) & (RING_BUF_SAMPLES - 1);
+		++ringCount;
+	}
+	unsigned int curRingCount = ringCount;
+	LeaveCriticalSection(&csRing);
+	batchCount = 0;
+
+	if (bEndOfFrame && baseClocksPerSample > 0.0 && targetBuffered > 0) {
+		double avgRingCount = (double)curRingCount;
+		if (!bDrcInitialized) {
+			smoothedRingCount = avgRingCount;
+			bDrcInitialized = true;
+		}
+		else {
+			smoothedRingCount = smoothedRingCount * 0.95 + avgRingCount * 0.05;
+		}
+		double err = (smoothedRingCount - (double)targetBuffered) / (double)targetBuffered;
+		if (err > 1.0) err = 1.0;
+		if (err < -1.0) err = -1.0;
+		clocksPerSample = baseClocksPerSample * (1.0 + err * 0.02);
 	}
 }
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// 出力デバイスが切り替わると再生が止まるのでチェックし止まっていたら再生
+// 再生状態監視（単一ポーリングスレッド側で実行するためここはノーオペレーション）
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void Mn1271::CheckStatus()
 {
-	DWORD status;
-	for (int i = 0; i < 3; ++i) {
-		if (pSecondary[i] != NULL) {
-			pSecondary[i]->GetStatus(&status);
-			if ((status & DSBSTATUS_PLAYING) == 0) {
-				pSecondary[i]->Play(0, 0, DSBPLAY_LOOPING);
-			}
-		}
-	}
 }
-#endif
 
 
 bool Mn1271::GetRemoteStatus()
@@ -1668,16 +1878,11 @@ bool Mn1271::GetWriteStatus()
 	return bTmp;
 }
 
-bool Mn1271::IsCheatLoading()
-{
-	if (g_bOverClockLoad && bRemoteOn && !bSaving)
-		return true;
-	else
-		return false;
-}
-
-
-#ifdef _ANDROID
-#include "Mn1271forAndroid.hxx"
-#endif
+//bool Mn1271::IsCheatLoading()
+//{
+//	if (g_bOverClockLoad && bRemoteOn && !bSaving)
+//		return true;
+//	else
+//		return false;
+//}
 

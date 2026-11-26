@@ -1,4 +1,4 @@
-﻿// license:BSD-3-Clause
+// license:BSD-3-Clause
 // copyright-holders:FIND
 // VJR200.cpp : アプリケーションのエントリ ポイントを定義します。
 //
@@ -49,8 +49,8 @@ const int CPU_SPEED_MAX = 1000;
 const int BREAKPOINT_NUM = 12;
 const int RW_BREAKPOINT_NUM = 5;
 const TCHAR* APPDATA_PATH = _T("\\FIND_JR\\VJR200\\");
-const unsigned int CEREAL_VER = 3;
-const unsigned int MINIMUM_READABLE_VERSION = 2;
+const unsigned int CEREAL_VER = 4;
+const unsigned int MINIMUM_READABLE_VERSION = 4;
 const int JUMP_HISTORY_SIZE = 24;
 
 // グラフキーボード用テーブル
@@ -65,7 +65,6 @@ const uint8_t g_gcharCode2[][14] = {
 { 0xe1, 0xf3, 0xe4, 0xe6, 0xe7, 0xe8, 0x8b, 0,    0,    0,    0,    0,    0,    0 } };
 
 // グローバル変数:
-#ifndef _ANDROID
 HINSTANCE g_hInst;
 HWND g_hMainWnd;
 HWND g_hMemWnd;
@@ -75,9 +74,7 @@ IDWriteFactory* g_pDWriteFactory = nullptr;
 IWICImagingFactory *pWICImagingFactory = nullptr;
 MemWindow* g_pMemWindow = nullptr;
 DisasmWindow* g_pDisasmWindow = nullptr;
-HANDLE g_hEvent[3][6];
 BYTE g_bits1[448], g_bits2[336]; // グラフキーボード用ビットマップデータ
-#endif
 int g_dramWait = 0;
 bool g_deviceRunning = true;
 int g_debug = -1; // -1 = 通常実行　　1 = ステップ実行　　0 = 停止　　2 = PAUSEを押したとき
@@ -111,13 +108,11 @@ int g_soundVolume =40;
 bool g_bRamExpand1 = false;
 bool g_bRamExpand2 = false;
 int g_ramInitPattern = 0;
-#ifndef _ANDROID
 RECT g_windowPos = {100, 100, 0, 0};
-#endif 
 int g_refRate = 60;
 bool g_bRefRateAuto = true;
 bool g_bSquarePixel = true;
-bool g_bOverClockLoad = false;
+bool g_bOverClockLoad = true;
 int g_quickTypeS = 30;
 int g_language = 0;
 int g_keyboard = 0;
@@ -136,6 +131,7 @@ bool g_b2buttons = false;
 int g_Joypad1pA = 0, g_Joypad1pB = 0, g_Joypad2pA = 0, g_Joypad2pB = 0;
 int g_forcedJoypadA = 0x20, g_forcedJoypadB = 0x20;
 int g_sBufferWriteInterval = 60;
+int g_soundBufferMs = 40;
 int g_bCmtAddBlank = 1;
 bool g_bRomajiKana = false;
 bool g_bPrinterLed = true;
@@ -158,7 +154,6 @@ static HANDLE hTimerQueue = NULL;
 static HWND hWndDebug = NULL;
 static HWND hWndVGraphKeyb = NULL;
 static HWND hWndMacro = NULL; 
-static HANDLE hSoundThread0 = NULL, hSoundThread1 = NULL, hSoundThread2 = NULL;
 static DWORD preTime;
 static WPARAM preKey;
 static HBITMAP hBitmap1, hBitmap2;
@@ -168,7 +163,9 @@ static bool bFullScreen = false;
 static bool bDebugWindow = false;
 static bool bVGraphKeyb = false;
 static bool bMacroWindow = false;
-static int fps = 0;
+static volatile LONG fps = 0;
+static volatile LONG g_lastFps = 0;
+static volatile LONG g_bUpdateFpsTitle = 0;
 static TCHAR tmpFileName[MAX_PATH];
 static uint8_t ioReg[32];
 static int debugDrawCount;
@@ -336,11 +333,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 			(WAITORTIMERCALLBACK)FpsTimerRoutine, NULL, 0, 1000, 0);
 	}
 
-	if (!CreateSoundThreads()) return FALSE;
-
 	MSG msg;
 	// メッセージ処理および描画ループ
 	while (TRUE) {
+		if (g_bFpsCpu && InterlockedExchange(&g_bUpdateFpsTitle, 0) != 0) {
+			LONG curFps = InterlockedCompareExchange(&g_lastFps, 0, 0);
+			TCHAR c[64];
+			wsprintf(c, _T("VJR-200        %ldFPS   CLOCK %d %%"), curFps, g_cpuScale);
+			SetWindowText(g_hMainWnd, c);
+		}
+
 		if (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
 			if (msg.message == WM_QUIT) {
 				break;
@@ -380,36 +382,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 					}
 
 					// サウンド再生チェック
-					if (g_bSoundOn == false) {
+					if (g_bSoundOn == false && sys.pMn1271 != nullptr) {
 						sys.pMn1271->SoundOn();
 					}
 
-					DWORD exitCode = 0;
-					if (hSoundThread0 != NULL) {
-						GetExitCodeThread(hSoundThread0, &exitCode);
-						if (exitCode != STILL_ACTIVE) {
-							hSoundThread0 = NULL;
-							CreateSoundThreads();
-						}
+					if (sys.pMn1271 != nullptr) {
+						sys.pMn1271->CheckStatus();
 					}
-
-					if (hSoundThread1 != NULL) {
-						GetExitCodeThread(hSoundThread1, &exitCode);
-						if (exitCode != STILL_ACTIVE) {
-							hSoundThread1 = NULL;
-							CreateSoundThreads();
-						}
-					}
-
-					if (hSoundThread2 != NULL) {
-						GetExitCodeThread(hSoundThread2, &exitCode);
-						if (exitCode != STILL_ACTIVE) {
-							hSoundThread2 = NULL;
-							CreateSoundThreads();
-						}
-					}
-
-					sys.pMn1271->CheckStatus();
 
 					g_vcyncCounter = 0;
 
@@ -417,12 +396,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 					sys.StepRun();
 
 					// 描画処理の実行
-					++fps;
+					InterlockedIncrement(&fps);
 					sys.pPrinter->CountUp(); // プリンタ・データ受信アイコンを変化させるためのタイマー処理
 					sys.pFddSystem->CountUp(); // FDDアイコンを変化させるためのタイマー処理
 
 					if (FAILED(sys.pCrtc->OnRender())) {
 						MessageBox(g_hMainWnd, g_strTable[(int)Msg::Creation_of_D2D_device_failed], g_strTable[(int)Msg::Error], MB_OK | MB_ICONERROR);
+						if (sys.pMn1271 != nullptr)
+							sys.pMn1271->SoundOff();
 						sys.pCrtc->DiscardDeviceResources();
 						sys.Dispose();
 						return FALSE;
@@ -430,7 +411,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 				}
 				else {
 					// 最小化時
-					if (g_bSoundOn == true)
+					if (g_bSoundOn == true && sys.pMn1271 != nullptr)
 						sys.pMn1271->SoundOff();
 
 					Sleep(20);
@@ -449,12 +430,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 		sys.pFddSystem = nullptr;
 	}
 
-	sys.pMn1271->SoundOff();
+	if (sys.pMn1271 != nullptr)
+		sys.pMn1271->SoundOff();
 	SafeRelease(&pWICImagingFactory);
 	SafeRelease(&g_pDWriteFactory);
 	SafeRelease(&g_pD2dFactory);
 	Gdiplus::GdiplusShutdown(gdiplusToken);
-	DeleteSoundThreads();
 	if (g_pTapeFormat != nullptr)
 		delete g_pTapeFormat;
 	timeEndPeriod(1);
@@ -681,13 +662,22 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 		case IDM_FILE_RESET:
 		{
 			if (MessageBox(g_hMainWnd, g_strTable[(int)Msg::Do_you_want_to_reset_it], g_strTable[(int)Msg::Confirmation], MB_YESNO | MB_ICONQUESTION) == IDYES) {
-				if (hTimerQueue != NULL)
+				if (hTimerQueue != NULL && hQuickTypeTimer != NULL)
 					DeleteTimerQueueTimer(hTimerQueue, hQuickTypeTimer, NULL);
-				sys.pMn1271->SoundOff();
+				if (sys.pMn1271 != nullptr)
+					sys.pMn1271->SoundOff();
 				sys.Dispose();
 				g_debug = -1;
-				sys.Init();
-				sys.Reset();
+				int initErr = sys.Init();
+				if (initErr != 0) {
+					TCHAR c[64];
+					wsprintf(c, g_strTable[(int)Msg::Initialization_failed], initErr);
+					MessageBox(g_hMainWnd, c, g_strTable[(int)Msg::Error], MB_OK | MB_ICONERROR);
+					g_deviceRunning = false;
+				}
+				else {
+					sys.Reset();
+				}
 				SetMenuItemForStateSaveLoad();
 			}
 			break;
@@ -1081,30 +1071,73 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 	case WM_DROPFILES:
 	{
 		HDROP hdrop = (HDROP)wParam;
-		TCHAR path[MAX_PATH];
-
 		int num = DragQueryFile(hdrop, -1, NULL, 0);
+		if (num <= 0) {
+			DragFinish(hdrop);
+			break;
+		}
 		if (num > 10) {
 			DragFinish(hdrop);
 			MessageBeep(MB_ICONEXCLAMATION);
 			break;
 		}
 
+		TCHAR paths[10][MAX_PATH] = {};
+		int types[10] = {};
+		int cjrCount = 0;
+		int jr2Count = 0;
+		int invalidCount = 0;
+
 		for (int i = 0; i < num; ++i) {
-			DragQueryFile(hdrop, i, path, sizeof(path) / sizeof(TCHAR));
-			if (_tcslen(path) != 0) {
-				if (CheckFileFormat(path) == 1) {
-					AddRecentFiles(path, 1);
-					sys.pAddress->CjrQuickLoad(path);
+			DragQueryFile(hdrop, i, paths[i], MAX_PATH);
+			if (_tcslen(paths[i]) != 0) {
+				types[i] = CheckFileFormat(paths[i]);
+				if (types[i] == 1) {
+					++cjrCount;
+				}
+				else if (types[i] == 2) {
+					++jr2Count;
 				}
 				else {
-					MessageBeep(MB_ICONEXCLAMATION);
-					MessageBox(g_hMainWnd, g_strTable[(int)Msg::Invalid_file_format], g_strTable[(int)Msg::Caution], MB_OK | MB_ICONEXCLAMATION);
-					break;
+					++invalidCount;
 				}
 			}
 		}
 		DragFinish(hdrop);
+
+		if (invalidCount > 0) {
+			MessageBeep(MB_ICONEXCLAMATION);
+			MessageBox(g_hMainWnd, g_strTable[(int)Msg::Invalid_file_format], g_strTable[(int)Msg::Caution], MB_OK | MB_ICONEXCLAMATION);
+			break;
+		}
+
+		// CJRとJR2が混在、またはJR2が複数の場合はエラー
+		if ((cjrCount > 0 && jr2Count > 0) || jr2Count > 1) {
+			MessageBeep(MB_ICONEXCLAMATION);
+			MessageBox(g_hMainWnd, g_strTable[(int)Msg::This_file_cant_be_processed], g_strTable[(int)Msg::Caution], MB_OK | MB_ICONEXCLAMATION);
+			break;
+		}
+
+		// JR2ファイルが1つのみの場合、「ファイル-マウント」と同じ処理を行う
+		if (jr2Count == 1 && cjrCount == 0) {
+			for (int i = 0; i < num; ++i) {
+				if (types[i] == 2) {
+					AddRecentFiles(paths[i], 0);
+					MountTapeFile(paths[i], 2);
+					SetMenuItemForStateSaveLoad();
+					break;
+				}
+			}
+			break;
+		}
+
+		// CJRファイルのみの場合（1〜10個）
+		for (int i = 0; i < num; ++i) {
+			if (types[i] == 1) {
+				AddRecentFiles(paths[i], 1);
+				sys.pAddress->CjrQuickLoad(paths[i]);
+			}
+		}
 		break;
 	}
 	case WM_TIMER:
@@ -1181,7 +1214,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 	}
 	break;
 	case WM_DESTROY:
-		sys.pMn1271->SoundOff();
+		if (sys.pMn1271 != nullptr)
+			sys.pMn1271->SoundOff();
 		GetWindowRect(hWnd, &g_windowPos);
 		PostQuitMessage(0);
 		break;
@@ -2450,10 +2484,8 @@ BOOL OpenFileDialog(TCHAR* filter, TCHAR* fileName, HWND hwnd)
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 VOID CALLBACK FpsTimerRoutine(PVOID lpParam, BOOLEAN TimerOrWaitFired)
 {
-	TCHAR c[40];
-	wsprintf(c, _T("VJR-200        %dFPS   CLOCK %d %%"), fps, g_cpuScale);
-	SetWindowText(g_hMainWnd, c);
-	fps = 0;
+	InterlockedExchange(&g_lastFps, InterlockedExchange(&fps, 0));
+	InterlockedExchange(&g_bUpdateFpsTitle, 1);
 }
 
 
@@ -2632,162 +2664,6 @@ int GetRefreshRate()
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// サウンド再生用のスレッド作成
-//
-////////////////////////////////////////////////////////////////////////////////////////////////////
-bool CreateSoundThreads()
-{
-	bool val = true;
-
-	unsigned int dwThreadId;
-	if (hSoundThread0 == NULL)
-		hSoundThread0 = (HANDLE)_beginthreadex(NULL, 0, &SoundSetThread0, NULL, 0, &dwThreadId);
-	if (hSoundThread0 == NULL) val = false;
-
-	if (hSoundThread1 == NULL)
-		hSoundThread1 = (HANDLE)_beginthreadex(NULL, 0, &SoundSetThread1, NULL, 0, &dwThreadId);
-	if (hSoundThread1 == NULL) val = false;
-
-	if (hSoundThread2 == NULL)
-		hSoundThread2 = (HANDLE)_beginthreadex(NULL, 0, &SoundSetThread2, NULL, 0, &dwThreadId);
-	if (hSoundThread2 == NULL) val = false;
-
-	return val;
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-//
-// サウンド再生用のスレッド削除
-//
-////////////////////////////////////////////////////////////////////////////////////////////////////
-void DeleteSoundThreads()
-{
-	int i;
-
-	if (hSoundThread0 != NULL)
-		i = CloseHandle(hSoundThread0);
-	if (hSoundThread1 != NULL)
-		i = CloseHandle(hSoundThread1);
-	if (hSoundThread2 != NULL)
-		i = CloseHandle(hSoundThread2);
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-//
-// サウンド再生用のスレッド実行ルーチン(0)
-//
-////////////////////////////////////////////////////////////////////////////////////////////////////
-unsigned __stdcall SoundSetThread0(void *p)
-{
-	for (int i = 0; i < SOUNDBUFFER_BLOCK_NUM - 1; ++i)
-		sys.pMn1271->SoundDataCopy(0, i);
-
-	while (true) {
-		DWORD i = WaitForMultipleObjects(6, g_hEvent[0], FALSE, INFINITE);
-		switch (i) {
-		case WAIT_OBJECT_0:
-			sys.pMn1271->SoundDataCopy(0, 4);
-			break;
-		case WAIT_OBJECT_0 + 1:
-			sys.pMn1271->SoundDataCopy(0, 0);
-			break;
-		case WAIT_OBJECT_0 + 2:
-			sys.pMn1271->SoundDataCopy(0, 1);
-			break;
-		case WAIT_OBJECT_0 + 3:
-			sys.pMn1271->SoundDataCopy(0, 2);
-			break;
-		case WAIT_OBJECT_0 + 4:
-			sys.pMn1271->SoundDataCopy(0, 3);
-			break;
-		case WAIT_OBJECT_0 + SOUNDBUFFER_BLOCK_NUM:
-		default:
-			g_bSoundOn = false;
-			_endthreadex(0);
-			break;
-		}
-	}
-	return 0L;
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-//
-// サウンド再生用のスレッド実行ルーチン(1)
-//
-////////////////////////////////////////////////////////////////////////////////////////////////////
-unsigned __stdcall SoundSetThread1(void *p)
-{
-	for (int i = 0; i < SOUNDBUFFER_BLOCK_NUM - 1; ++i)
-		sys.pMn1271->SoundDataCopy(1, i);
-
-	while (true) {
-		DWORD i = WaitForMultipleObjects(6, g_hEvent[1], FALSE, INFINITE);
-		switch (i) {
-		case WAIT_OBJECT_0:
-			sys.pMn1271->SoundDataCopy(1, 4);
-			break;
-		case WAIT_OBJECT_0 + 1:
-			sys.pMn1271->SoundDataCopy(1, 0);
-			break;
-		case WAIT_OBJECT_0 + 2:
-			sys.pMn1271->SoundDataCopy(1, 1);
-			break;
-		case WAIT_OBJECT_0 + 3:
-			sys.pMn1271->SoundDataCopy(1, 2);
-			break;
-		case WAIT_OBJECT_0 + 4:
-			sys.pMn1271->SoundDataCopy(1, 3);
-			break;
-		case WAIT_OBJECT_0 + SOUNDBUFFER_BLOCK_NUM:
-		default:
-			g_bSoundOn = false;
-			_endthreadex(0);
-			break;
-		}
-	}
-	return 0L;
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-//
-// サウンド再生用のスレッド実行ルーチン(2)
-//
-////////////////////////////////////////////////////////////////////////////////////////////////////
-unsigned __stdcall SoundSetThread2(void *p)
-{
-	for (int i = 0; i < SOUNDBUFFER_BLOCK_NUM - 1; ++i)
-		sys.pMn1271->SoundDataCopy(2, i);
-
-	while (true) {
-		DWORD i = WaitForMultipleObjects(6, g_hEvent[2], FALSE, INFINITE);
-		switch (i) {
-		case WAIT_OBJECT_0:
-			sys.pMn1271->SoundDataCopy(2, 4);
-			break;
-		case WAIT_OBJECT_0 + 1:
-			sys.pMn1271->SoundDataCopy(2, 0);
-			break;
-		case WAIT_OBJECT_0 + 2:
-			sys.pMn1271->SoundDataCopy(2, 1);
-			break;
-		case WAIT_OBJECT_0 + 3:
-			sys.pMn1271->SoundDataCopy(2, 2);
-			break;
-		case WAIT_OBJECT_0 + 4:
-			sys.pMn1271->SoundDataCopy(2, 3);
-			break;
-		case WAIT_OBJECT_0 + SOUNDBUFFER_BLOCK_NUM:
-		default:
-			g_bSoundOn = false;
-			_endthreadex(0);
-			break;
-		}
-	}
-	return 0L;
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-//
 // 「最近使ったファイル」の追加（既にリストにあるファイルは並べ替え）
 //
 // mode : 0 = CJR,JR2 Set, 1 = Quick Load
@@ -2857,61 +2733,69 @@ void GetStateFilePathName(TCHAR pathName[], int idx)
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void SetMenuItemForStateSaveLoad()
 {
-	HMENU hMenu, hFileMenu, hSubMenuSave, hSubMenuLoad;
-	MENUITEMINFO miiSave, miiLoad;
+	HMENU hMenu = GetMenu(g_hMainWnd);
+	if (hMenu == NULL) return;
+	HMENU hFileMenu = GetSubMenu(hMenu, 0);
+	if (hFileMenu == NULL) return;
+	HMENU hSubMenuSave = GetSubMenu(hFileMenu, STATESAVE_SUBMENU_POS);
+	HMENU hSubMenuLoad = GetSubMenu(hFileMenu, STATELOAD_SUBMENU_POS);
+	if (hSubMenuSave == NULL || hSubMenuLoad == NULL) return;
+
+	MENUITEMINFO miiSave = {}, miiLoad = {};
 	TCHAR pathFname[MAX_PATH];
-	hMenu = GetMenu(g_hMainWnd);
-	hFileMenu = GetSubMenu(hMenu, 0);
-	hSubMenuSave = GetSubMenu(hFileMenu, STATESAVE_SUBMENU_POS);
-	hSubMenuLoad = GetSubMenu(hFileMenu, STATELOAD_SUBMENU_POS);
 
 	for (unsigned int i = 0; i < 10; ++i) {
+		ZeroMemory(&miiSave, sizeof(miiSave));
+		ZeroMemory(&miiLoad, sizeof(miiLoad));
+
 		GetStateFilePathName(pathFname, i);
 		bool bFileExist = false;
 
 		if (PathFileExists(pathFname)) {
 			bFileExist = true;
 		}
-		TCHAR buf[100];
-		miiSave.dwTypeData = buf;
+		TCHAR buf[100] = {};
 		miiSave.cbSize = sizeof(MENUITEMINFO);
 		miiSave.fMask = MIIM_STATE;
+		miiSave.dwTypeData = buf;
+		miiSave.cch = _countof(buf);
 		GetMenuItemInfo(hSubMenuSave, IDM_FILE_STATESAVE0 + i, FALSE, &miiSave);
 		miiSave.fMask = MIIM_STRING;
 
-		miiLoad.dwTypeData = buf;
 		miiLoad.cbSize = sizeof(MENUITEMINFO);
 		miiLoad.fMask = MIIM_STATE;
+		miiLoad.dwTypeData = buf;
+		miiLoad.cch = _countof(buf);
 		GetMenuItemInfo(hSubMenuLoad, IDM_FILE_STATELOAD0 + i, FALSE, &miiLoad);
 		miiLoad.fMask = MIIM_STRING;
 
 		int idx = i + 1;
 		if (idx == 10) idx = 0;
 
-		HANDLE hFile;
-		hFile = CreateFile(pathFname,
-			GENERIC_READ,
-			0,
-			0,
-			OPEN_EXISTING,
-			0,
-			0
-		);
+		FILETIME writeTime = {}, localTime = {};
+		SYSTEMTIME sTime = {};
+		if (bFileExist) {
+			HANDLE hFile = CreateFile(pathFname,
+				GENERIC_READ,
+				FILE_SHARE_READ,
+				NULL,
+				OPEN_EXISTING,
+				0,
+				NULL
+			);
 
-		FILETIME writeTime, localTime;
-		SYSTEMTIME sTime;
-		if (hFile == INVALID_HANDLE_VALUE) {
-			bFileExist = false;
-		}
-		else {
-			if (!GetFileTime(hFile, NULL, NULL, &writeTime)) {
+			if (hFile == INVALID_HANDLE_VALUE) {
 				bFileExist = false;
 			}
+			else {
+				if (!GetFileTime(hFile, NULL, NULL, &writeTime)) {
+					bFileExist = false;
+				}
+				CloseHandle(hFile);
+			}
 		}
-		if (hFile != NULL)
-			CloseHandle(hFile);
 
-		TCHAR date[50], time[50];
+		TCHAR date[50] = {}, time[50] = {};
 		if (bFileExist) {
 			FileTimeToLocalFileTime(&writeTime, &localTime);
 			FileTimeToSystemTime(&localTime, &sTime);
@@ -2935,8 +2819,6 @@ void SetMenuItemForStateSaveLoad()
 
 		SetMenuItemInfo(hSubMenuSave, IDM_FILE_STATESAVE0 + i, FALSE, &miiSave);
 		SetMenuItemInfo(hSubMenuLoad, IDM_FILE_STATELOAD0 + i, FALSE, &miiLoad);
-		ZeroMemory(&miiSave, sizeof(miiSave));
-		ZeroMemory(&miiLoad, sizeof(miiLoad));
 	}
 	DrawMenuBar(g_hMainWnd);
 }

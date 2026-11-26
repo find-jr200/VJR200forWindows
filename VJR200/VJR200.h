@@ -1,4 +1,4 @@
-﻿// license:BSD-3-Clause
+// license:BSD-3-Clause
 // copyright-holders:FIND
 #ifndef __VJR200_H__
 #define __VJR200_H__
@@ -24,7 +24,6 @@ extern const int D88_FILE_MAX;
 extern const int CPU_SPEED_MAX;
 extern const int BREAKPOINT_NUM;
 extern const int RW_BREAKPOINT_NUM;
-#define SOUNDBUFFER_BLOCK_NUM 5
 extern const TCHAR* APPDATA_PATH;
 extern const uint8_t g_gcharCode1[][14];
 extern const uint8_t g_gcharCode2[][14];
@@ -34,7 +33,6 @@ extern const int JUMP_HISTORY_SIZE;
 
 
 // グローバル変数:
-#ifndef _ANDROID
 extern HINSTANCE g_hInst;
 extern HWND g_hMainWnd;
 extern HWND g_hMemWnd;
@@ -44,9 +42,7 @@ extern IDWriteFactory* g_pDWriteFactory;
 extern IWICImagingFactory *pWICImagingFactory;
 extern MemWindow* g_pMemWindow;
 extern DisasmWindow* g_pDisasmWindow;
-extern HANDLE g_hEvent[][6];
 extern BYTE g_bits1[448], g_bits2[336];
-#endif
 extern int g_dramWait;
 extern bool g_deviceRunning;
 extern int g_debug;
@@ -75,9 +71,7 @@ extern int g_soundVolume;
 extern bool g_bRamExpand1;
 extern bool g_bRamExpand2;
 extern int g_ramInitPattern;
-#ifndef _ANDROID
 extern RECT g_windowPos;
-#endif
 extern TCHAR g_pRomFile[];
 extern TCHAR g_pFontFile[];
 extern TCHAR g_pFdRomFile[];
@@ -101,6 +95,7 @@ extern int g_Joypad1pA, g_Joypad1pB, g_Joypad2pA, g_Joypad2pB;
 extern int g_forcedJoypadA, g_forcedJoypadB; 
 extern bool g_bForcedJoystick;
 extern int g_sBufferWriteInterval;
+extern int g_soundBufferMs;
 extern int g_bCmtAddBlank;
 extern bool g_bRomajiKana;
 extern bool g_bPrinterLed;
@@ -121,11 +116,6 @@ INT_PTR CALLBACK DlgOptionProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
 INT_PTR CALLBACK DlgDebugProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 INT_PTR CALLBACK DlgRomFontProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam);
 VOID CALLBACK FpsTimerRoutine(PVOID lpParam, BOOLEAN TimerOrWaitFired);
-bool CreateSoundThreads();
-unsigned __stdcall SoundSetThread0(void *p);
-unsigned __stdcall SoundSetThread1(void *p);
-unsigned __stdcall SoundSetThread2(void *p);
-void DeleteSoundThreads();
 void AddRecentFiles(const TCHAR* str, int mode);
 void GetStateFilePathName(TCHAR pathName[], int idx);
 void SetMenuItemForRecentFiles();
@@ -189,7 +179,6 @@ enum class Msg {
 };
 
 
-#ifndef _ANDROID
 template<class Interface>
 inline void SafeRelease(
 	Interface **ppInterfaceToRelease
@@ -201,7 +190,6 @@ inline void SafeRelease(
 		(*ppInterfaceToRelease) = NULL;
 	}
 }
-#endif
 
 #endif
 

@@ -3,7 +3,7 @@
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
 // class AppSettingXml
-// İ’è•Û‘¶ XMLƒtƒ@ƒCƒ‹‚Ì“Ç‚İo‚µA‘‚«‚İ‚ğ’S“–
+// è¨­å®šä¿å­˜ XMLãƒ•ã‚¡ã‚¤ãƒ«ã®èª­ã¿å‡ºã—ã€æ›¸ãè¾¼ã¿ã‚’æ‹…å½“
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 #include "stdafx.h"
@@ -24,7 +24,7 @@ AppSettingXml::AppSettingXml()
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// ‰Šú‰»
+// åˆæœŸåŒ–
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 bool AppSettingXml::Init()
@@ -48,7 +48,7 @@ bool AppSettingXml::Init()
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// “Ç‚İ‚ñ‚¾—v‘f‚Ì’l‚ğ•Ï”‚Éİ’è‚·‚éƒTƒ|[ƒgŠÖ”iint, longê—pj
+// èª­ã¿è¾¼ã‚“ã è¦ç´ ã®å€¤ã‚’å¤‰æ•°ã«è¨­å®šã™ã‚‹ã‚µãƒãƒ¼ãƒˆé–¢æ•°ï¼ˆint, longå°‚ç”¨ï¼‰
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 template<class T> void AppSettingXml::SetNumValue(tinyxml2::XMLElement* parent, char* name, T& var)
@@ -67,7 +67,7 @@ template<class T> void AppSettingXml::SetNumValue(tinyxml2::XMLElement* parent, 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// “Ç‚İ‚ñ‚¾—v‘f‚Ì’l‚ğ•Ï”‚Éİ’è‚·‚éƒTƒ|[ƒgŠÖ”iboolê—pj
+// èª­ã¿è¾¼ã‚“ã è¦ç´ ã®å€¤ã‚’å¤‰æ•°ã«è¨­å®šã™ã‚‹ã‚µãƒãƒ¼ãƒˆé–¢æ•°ï¼ˆboolå°‚ç”¨ï¼‰
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void AppSettingXml::SetBoolValue(tinyxml2::XMLElement* parent, char* name, bool& var)
@@ -85,7 +85,7 @@ void AppSettingXml::SetBoolValue(tinyxml2::XMLElement* parent, char* name, bool&
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// “Ç‚İ‚ñ‚¾—v‘f‚Ì’l‚ğ•Ï”‚Éİ’è‚·‚éƒTƒ|[ƒgŠÖ”iTCHAR*ê—pj
+// èª­ã¿è¾¼ã‚“ã è¦ç´ ã®å€¤ã‚’å¤‰æ•°ã«è¨­å®šã™ã‚‹ã‚µãƒãƒ¼ãƒˆé–¢æ•°ï¼ˆTCHAR*å°‚ç”¨ï¼‰
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void AppSettingXml::SetStrValue(tinyxml2::XMLElement* parent, char* name, TCHAR* var)
@@ -106,7 +106,7 @@ void AppSettingXml::SetStrValue(tinyxml2::XMLElement* parent, char* name, TCHAR*
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// XMLƒtƒ@ƒCƒ‹“Ç‚İ‚İ
+// XMLãƒ•ã‚¡ã‚¤ãƒ«èª­ã¿è¾¼ã¿
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 bool AppSettingXml::Read()
@@ -225,6 +225,7 @@ bool AppSettingXml::Read()
 		SetNumValue<int>(sound, "Stereo3", g_stereo3);
 		SetBoolValue(sound, "BgPlay", g_bBGPlay);
 		SetNumValue<int>(sound, "SBufferWriteInterval", g_sBufferWriteInterval);
+		SetNumValue<int>(sound, "SoundBufferMs", g_soundBufferMs);
 	}
 
 
@@ -256,7 +257,7 @@ bool AppSettingXml::Read()
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// XMLƒtƒ@ƒCƒ‹‘‚«‚İ
+// XMLãƒ•ã‚¡ã‚¤ãƒ«æ›¸ãè¾¼ã¿
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 void AppSettingXml::Write()
@@ -446,6 +447,10 @@ void AppSettingXml::Write()
 
 	elem = xml.NewElement("SBufferWriteInterval");
 	elem->SetText(g_sBufferWriteInterval);
+	sound->InsertEndChild(elem);
+
+	elem = xml.NewElement("SoundBufferMs");
+	elem->SetText(g_soundBufferMs);
 	sound->InsertEndChild(elem);
 
 

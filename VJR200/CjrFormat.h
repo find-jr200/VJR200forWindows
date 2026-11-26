@@ -2,10 +2,8 @@
 // copyright-holders:FIND
 #ifndef __CJRFORMAT_H__
 #define __CJRFORMAT_H__
-#ifndef _ANDROID
 #include "stdafx.h"
 #include <stdio.h>
-#endif
 #include <vector>
 #include <cstdint>
 #include "ITapeFormat.h"
@@ -39,7 +37,7 @@ public:
 	virtual const TCHAR* GetFileName();
 	virtual void WriteByte(uint8_t b);
 	virtual uint8_t GetLoadData();
-	virtual void TickCounter(int c);
+	virtual void TickCounter();
 	virtual uint32_t GetPoiner();
 	virtual uint32_t GetTimeCounter();
 	virtual void remoteOn();
@@ -52,7 +50,9 @@ public:
 	virtual void SetReadOnly(bool b);
 
 	template<class Archive>
-	void serialize(Archive & ar, std::uint32_t const version);
+	void save(Archive & ar, std::uint32_t const version) const;
+	template<class Archive>
+	void load(Archive & ar, std::uint32_t const version);
 
 protected:
 	static const int DATA_CYCLE = 280; // 1データあたりのCPUサイクル数
@@ -67,7 +67,7 @@ protected:
 	vector<uint8_t> leaderData; // ロード時に使うリーダー部分
 	vector<uint8_t> intermData; // インターミッション時に使うリーダー部分
 
-	TCHAR fileName[MAX_PATH];
+	TCHAR fileName[MAX_PATH] = {};
 	uint32_t fileSize = 0;
 	FILE *fp = nullptr;
 	uint8_t* pLoadData = nullptr;
@@ -80,9 +80,26 @@ protected:
 };
 
 template<class Archive>
-inline void CjrFormat::serialize(Archive & ar, std::uint32_t const version)
+inline void CjrFormat::save(Archive & ar, std::uint32_t const version) const
 {
 	ar(counter, pointer, bCountStart, startAddress);
+}
+
+template<class Archive>
+inline void CjrFormat::load(Archive & ar, std::uint32_t const version)
+{
+	ar(counter, pointer, bCountStart, startAddress);
+	if (counter < 0 || counter >= DATA_CYCLE) {
+		counter = 0;
+	}
+	uint32_t maxSize = (loadDataSize < static_cast<uint32_t>(ALLOC_SIZE)) ? loadDataSize : static_cast<uint32_t>(ALLOC_SIZE);
+	if (pLoadData == nullptr || maxSize == 0) {
+		pointer = 0;
+		bCountStart = false;
+	}
+	else if (pointer > maxSize) {
+		pointer = maxSize;
+	}
 }
 
 #endif

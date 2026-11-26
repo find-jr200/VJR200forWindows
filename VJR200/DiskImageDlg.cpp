@@ -1,7 +1,7 @@
-// copyright-holders:Manuke, FIND
+Ôªø// copyright-holders:Manuke, FIND
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
-// ÉfÉBÉXÉNÉCÉÅÅ[ÉWÉ_ÉCÉAÉçÉOÇ…ïKóvÇ»É_ÉCÉAÉçÉOÉvÉçÉVÅ[ÉWÉÉ
+// „Éá„Ç£„Çπ„ÇØ„Ç§„É°„Éº„Ç∏„ÉÄ„Ç§„Ç¢„É≠„Ç∞„Å´ÂøÖË¶Å„Å™„ÉÄ„Ç§„Ç¢„É≠„Ç∞„Éó„É≠„Ç∑„Éº„Ç∏„É£
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 #include "stdafx.h"
@@ -265,7 +265,7 @@ void DiskImageDlg::SetChildren(HWND hdlg, int nUpdateOfs) {
 		}
 	}
 
-	// D88ÉtÉ@ÉCÉãê›íË
+	// D88„Éï„Ç°„Ç§„É´Ë®≠ÂÆö
 	for (; itImageFile != m_pDiskImageCollection->end(); itImageFile++) {
 		std::wstring fstrFileName = (*itImageFile).GetFileName(),gstrFileName = fstrFileName;
 		const TCHAR* pgszFileName = gstrFileName.c_str();
@@ -278,7 +278,7 @@ void DiskImageDlg::SetChildren(HWND hdlg, int nUpdateOfs) {
 		strTmp = tmp;
 		AddListBoxItem(hlistImages, strTmp);
 
-		// DiskÉCÉÅÅ[ÉWê›íË
+		// Disk„Ç§„É°„Éº„Ç∏Ë®≠ÂÆö
 		for (CDiskImageFile::iterator itImage = (*itImageFile).begin(); itImage != (*itImageFile).end(); itImage++) {
 			std::wstring fstrImageName = (*itImage).GetImageName(),	gstrImageName = fstrImageName;
 			wsprintf(tmp, _T("%d:%s"), nFileIndex + 1, gstrImageName.c_str());
@@ -295,7 +295,7 @@ void DiskImageDlg::SetChildren(HWND hdlg, int nUpdateOfs) {
 		nFileIndex++;
 	}
 
-	// ÉRÉìÉ{É{ÉbÉNÉXÉZÉåÉNÉg
+	// „Ç≥„É≥„Éú„Éú„ÉÉ„ÇØ„Çπ„Çª„É¨„ÇØ„Éà
 	for (nDrive = 0; nDrive < m_pFdc->GetDriveCount(); nDrive++) {
 		SetComboBoxSel(ahcomboDiskDrive[nDrive], anDriveIndex[nDrive]);
 		bool bEnable = false, bCheck = false;
