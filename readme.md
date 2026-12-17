@@ -14,6 +14,6 @@ the following page for details  [https://find-jr200.github.io/vjr200_en.html](ht
 ### 動作環境  
 V1.5.2 まで Windows Vista SP2 以降  
 V1.6.1 以降　Windows 10 以降  
-Windows 10 (22H2) 、Windows 11(23H2) で動作確認。ただし、Direct2D を使用しているので、Windows XP では動作しません。  
+Windows 10 (22H2) 、Windows 11(26H2) で動作確認。ただし、Direct2D を使用しているので、Windows XP では動作しません。  
 エミュレータ実行のためには ROM とフォントデータが必要です。詳細は下記ページをご覧ください。  
 [https://find-jr200.github.io/vjr200.html](https://find-jr200.github.io/vjr200.html)

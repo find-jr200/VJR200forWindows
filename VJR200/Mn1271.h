@@ -3,7 +3,7 @@
 #ifndef __MN1271_H__
 #define __MN1271_H__
 #include <MMSystem.h>
-#include <dsound.h>
+#include <atomic>
 #include <cstdint>
 #include <vector>
 #include <cereal/cereal.hpp>
@@ -23,6 +23,17 @@ enum class Reg1f { TCA_MASK = 1, TCB_MASK = 2, TCC_MASK = 4, TCD_MASK = 8, TCE_M
 enum class IrqType { KON = 1, SYSINT = 2, USERINT = 4, SERIAL = 128, TCA = 512, TCB = 1024, TCC = 2048, TCD = 4096, TCE = 8192, TCF = 16384 };
 enum class PrinterOutput { TEXT, RAW, PNG };
 enum class PrinterMaker { EPSON, PANASONIC };
+
+struct IAudioClient;
+struct IAudioRenderClient;
+
+enum class WasapiSampleFormat {
+	Unknown,
+	Float32,
+	Int16,
+	Int24,
+	Int32
+};
 
 class Mn1271
 {
@@ -66,9 +77,11 @@ protected:
 	static const int SAMPLING_FREQUENCY = 44100;
 	static const int SOUND_AMPLITUDE = 7000;
 	static const int MIN_SOUND_HALF_CYCLES = 44; // 約15kHz上限（スピーカー保護・エイリアシング防止）
-	static const unsigned int RING_BUF_SAMPLES = 16384;
+	static const unsigned int MIN_RING_BUF_SAMPLES = 16384;
+	static const unsigned int MAX_RING_BUF_SAMPLES = 262144;
 	static const unsigned int BATCH_BUF_SIZE = 256;
-	static const unsigned int SOUND_POLL_INTERVAL_MS = 8;
+	static const unsigned int SOUND_EVENT_TIMEOUT_MS = 200;
+	static const unsigned int SOUND_REINIT_WAIT_MS = 200;
 	static const unsigned int SOUND_STOP_TIMEOUT_MS = 2000;
 	static const int MAX_CONSECUTIVE_AUDIO_ERRORS = 20;
 	void SetIrqFlag();
@@ -90,28 +103,42 @@ protected:
 	void SetIrqMask2(int bit, int value);
 	void Reg7_read();
 
-	LPDIRECTSOUND8		pDS = nullptr;
-	LPDIRECTSOUNDBUFFER	pSecondary = nullptr;
+	IAudioClient* pAudioClient = nullptr;
+	IAudioRenderClient* pRenderClient = nullptr;
 
-	bool InitDirectSound();
-	bool CreateSoundBuffer();
+	bool InitWasapi();
+	bool InitWasapiDevice();
+	void ReleaseWasapiDevice();
+	bool StartWasapiStream();
+	void StopWasapiStream();
+	bool StopAudioThread();
 	void ShutdownAudio();
-	void ClearDirectSoundBufferLocked();
-	void HandleAudioErrorLocked();
-	void PollSoundOutput();
-	void PollSoundOutputLocked();
+	void HandleAudioError();
+	HRESULT RenderAudioOutput();
+	void ApplySamplingFrequency(unsigned int newRate);
+	void UpdateClocksPerSample(int sampleRate);
+	void ConvertSamplesToOutput(const float* src, uint8_t* dst, unsigned int frames) const;
+	static unsigned int CalcRingCapacity(unsigned int sampleRate);
 	static unsigned __stdcall SoundThreadProc(void* p);
 
 	CRITICAL_SECTION csRing = {};
-	CRITICAL_SECTION csDS = {};
+	CRITICAL_SECTION csAudio = {};
 	bool bCsInitialized = false;
 	HANDLE hSoundThread = NULL;
 	HANDLE hStopEvent = NULL;
-	volatile LONG bAudioRunning = 0;
+	HANDLE hControlEvent = NULL;
+	HANDLE hAudioEvent = NULL;
+	HANDLE hInitDoneEvent = NULL;
 	bool bAudioAvailable = false;
-	bool bAudioFaulted = false;
-	bool bSoundPlaying = false;
+	bool bDesiredPlaying = false;
+	uint32_t soundStartGen = 0;
 	int consecutiveErrors = 0;
+	bool bEventDriven = true;
+	DWORD pollIntervalMs = 5;
+	UINT32 wasapiBufferFrames = 0;
+	unsigned int wasapiChannels = 0;
+	unsigned int wasapiBlockAlign = 0;
+	WasapiSampleFormat wasapiFormat = WasapiSampleFormat::Unknown;
 
 	void ResetSoundBuffers();
 	unsigned int GetTargetBufferedLocked() const;
@@ -134,6 +161,10 @@ protected:
 	int tcaCycleCount = 0, tcbCycleCount = 0, tccCycleCount = 0, tcdCycleCount = 0, tceCycleCount = 0, tcfCycleCount = 0;
 	bool bReg18ReadLatched = false, bReg1bReadLatched = false;
 	int tickCpuScale = 0;
+	int tickSampleRate = SAMPLING_FREQUENCY;
+	std::atomic<int> activeSampleRate{ SAMPLING_FREQUENCY };
+	unsigned int samplingFrequency = SAMPLING_FREQUENCY;
+	unsigned int currentBufferMs = 40;
 	double clocksPerSample = 0.0;
 	double baseClocksPerSample = 0.0;
 	bool bPlaying[3] = {};
@@ -142,24 +173,22 @@ protected:
 	float chGainL[3] = { 1.0f, 1.0f, 1.0f };
 	float chGainR[3] = { 1.0f, 1.0f, 1.0f };
 	unsigned int baseBufferFrames = 1764;
-	unsigned int dsBufferFrames = 0;
-	DWORD dsBufferBytes = 0;
-	DWORD dsWriteCursor = 0;
-	std::vector<int16_t> mixBuf;
 	int8_t soundOut[3] = {};
 	int sampleAccum[3] = {};
 	int sampleClockCount = 0;
 	double sampleClockAccum = 0.0;
-	int16_t batchBuf[BATCH_BUF_SIZE * 2] = {};
+	float batchBuf[BATCH_BUF_SIZE * 2] = {};
 	unsigned int batchCount = 0;
-	int16_t ringBuf[RING_BUF_SAMPLES * 2] = {};
+	std::vector<float> ringBuf;
+	unsigned int ringCapacity = 0;
+	unsigned int ringMask = 0;
 	unsigned int ringReadPos = 0;
 	unsigned int ringWritePos = 0;
 	unsigned int ringCount = 0;
-	int16_t lastSampleL = 0;
-	int16_t lastSampleR = 0;
+	float lastSampleL = 0.0f;
+	float lastSampleR = 0.0f;
 	unsigned int adaptiveExtraFrames = 0;
-	unsigned int stablePollCount = 0;
+	unsigned int stableFrames = 0;
 	double smoothedRingCount = 0.0;
 	bool bDrcInitialized = false;
 
@@ -225,12 +254,7 @@ inline void Mn1271::load(Archive & ar, std::uint32_t const version)
 	if (g_cpuScale <= 0) {
 		g_cpuScale = 100;
 	}
-	tickCpuScale = g_cpuScale;
-	baseClocksPerSample = ((double)CLOCK * g_cpuScale * 0.01) / (double)SAMPLING_FREQUENCY;
-	if (baseClocksPerSample <= 0.0) {
-		baseClocksPerSample = (double)CLOCK / (double)SAMPLING_FREQUENCY;
-	}
-	clocksPerSample = baseClocksPerSample;
+	UpdateClocksPerSample(activeSampleRate.load(std::memory_order_relaxed));
 	UpdateSoundAudible();
 	ResetSoundBuffers();
 }
